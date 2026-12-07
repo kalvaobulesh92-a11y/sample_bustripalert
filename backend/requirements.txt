@@ -1,0 +1,10 @@
+Django>=5.2,<6.1
+djangorestframework>=3.16,<3.18
+djangorestframework-simplejwt>=5.4,<6
+django-cors-headers>=4.6,<5
+dj-database-url>=2.3,<3
+psycopg[binary]>=3.2,<4
+mysqlclient>=2.2,<3
+gunicorn>=23,<24
+whitenoise>=6.8,<7
+python-dotenv>=1.0,<2

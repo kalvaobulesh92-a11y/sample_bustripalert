@@ -1,0 +1,15 @@
+{
+  "gps_provider_type": "NONE",
+  "tracking_mode": "UNCONFIGURED",
+  "authorized_vehicle_identifier": null,
+  "journey_id": null,
+  "route_id": null,
+  "last_known_latitude": null,
+  "last_known_longitude": null,
+  "last_gps_update_timestamp": null,
+  "gps_freshness_threshold_seconds": 300,
+  "tracking_status": "GPS_UNAVAILABLE",
+  "is_simulated": false,
+  "is_real_gps": false,
+  "note": "No GPS provider is configured; null coordinates are intentional. Never fill these with a fabricated live position."
+}
