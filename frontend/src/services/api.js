@@ -53,11 +53,28 @@ api.interceptors.response.use(undefined, async (error) => {
 });
 
 export function getErrorMessage(error) {
+  const status = error?.response?.status;
   const data = error?.response?.data;
-  if (typeof data?.detail === "string") return data.detail;
-  if (typeof data === "object" && data) {
+  if (status >= 500) {
+    return "The service is temporarily unavailable. Please try again later.";
+  }
+  if (typeof data?.detail === "string") {
+    return data.detail;
+  }
+  if (typeof data === "object" && data !== null) {
     const first = Object.values(data).flat()[0];
     if (typeof first === "string") return first;
+  }
+
+  if (status === 400) return "Please review the registration or request details and try again.";
+  if (status === 401) return "Your sign-in details were not accepted. Check your username and password.";
+  if (status === 403) return "You do not have permission to complete this request.";
+  if (status === 404) return "The requested service endpoint was not found. Please contact support.";
+  if (error?.code === "ECONNABORTED" || error?.code === "ETIMEDOUT") {
+    return "The request timed out. Please try again.";
+  }
+  if (error?.code === "ERR_NETWORK" || error?.message === "Network Error" || (!error?.response && error?.request)) {
+    return "Could not reach the BusTripAlert server. Check your connection, server availability, and cross-origin (CORS) configuration.";
   }
   return error?.message || "The request could not be completed.";
 }
