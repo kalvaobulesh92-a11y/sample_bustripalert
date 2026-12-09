@@ -12,6 +12,7 @@ vi.mock("./services/api.js", () => ({
     patch: vi.fn(),
     delete: vi.fn(),
   },
+  apiOrigin: "http://127.0.0.1:8000",
   getErrorMessage: () => "Request failed",
 }));
 

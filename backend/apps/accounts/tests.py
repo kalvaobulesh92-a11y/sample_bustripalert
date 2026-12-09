@@ -326,3 +326,10 @@ class DatabaseEnvironmentTests(TestCase):
     def test_default_database_remains_sqlite_when_only_tidb_port_is_set(self):
         database = database_settings_from_env({"TIDB_PORT": "4000"}, debug=True)["default"]
         self.assertEqual(database["ENGINE"], "django.db.backends.sqlite3")
+
+    def test_production_requires_configured_database_url_or_tidb(self):
+        with self.assertRaisesRegex(RuntimeError, "Set DATABASE_URL for production"):
+            database_settings_from_env({
+                "DJANGO_ENV": "production",
+                "DJANGO_USE_SQLITE": "false",
+            }, debug=False)

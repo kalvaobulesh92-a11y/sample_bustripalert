@@ -1,11 +1,28 @@
 import axios from "axios";
 
+const configuredApiOrigin = import.meta.env.VITE_API_BASE_URL?.trim();
+if (!configuredApiOrigin) {
+  throw new Error("VITE_API_BASE_URL must be configured for this Vite environment.");
+}
+
+function resolveApiBaseURL(configuredOrigin) {
+  const normalizedOrigin = configuredOrigin.replace(/\/+$/, "");
+  if (!/^https?:\/\//i.test(normalizedOrigin)) {
+    return normalizedOrigin;
+  }
+  return normalizedOrigin.endsWith("/api/v1")
+    ? normalizedOrigin
+    : `${normalizedOrigin}/api/v1`;
+}
+
+const apiBaseURL = resolveApiBaseURL(configuredApiOrigin);
+
 const api = axios.create({
-  baseURL: import.meta.env.VITE_API_BASE_URL || "/api/v1",
+  baseURL: apiBaseURL,
   timeout: 10000,
 });
 
-const baseURL = api.defaults.baseURL;
+export const apiOrigin = new URL(apiBaseURL, window.location.origin).origin;
 
 api.interceptors.request.use((config) => {
   const token = sessionStorage.getItem("accessToken");
@@ -21,7 +38,7 @@ api.interceptors.response.use(undefined, async (error) => {
   }
   request._retry = true;
   try {
-    const { data } = await axios.post(`${baseURL}/auth/token/refresh/`, { refresh });
+    const { data } = await axios.post(`${apiBaseURL}/auth/token/refresh/`, { refresh });
     sessionStorage.setItem("accessToken", data.access);
     if (data.refresh) sessionStorage.setItem("refreshToken", data.refresh);
     request.headers.Authorization = `Bearer ${data.access}`;

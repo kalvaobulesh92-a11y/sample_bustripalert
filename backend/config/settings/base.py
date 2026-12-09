@@ -147,6 +147,12 @@ def database_settings_from_env(env, *, debug):
             }
         }
 
+    environment = (env.get("DJANGO_ENV") or "development").strip().lower()
+    if environment == "production":
+        raise RuntimeError(
+            "Set DATABASE_URL for production; SQLite is development-only."
+        )
+
     # SQLite fallback
     sqlite_db_name = env.get("SQLITE_DB_NAME")
 
@@ -235,6 +241,10 @@ RENDER_EXTERNAL_HOSTNAME = os.getenv(
 if RENDER_EXTERNAL_HOSTNAME:
     ALLOWED_HOSTS.append(RENDER_EXTERNAL_HOSTNAME)
 
+if DEBUG:
+    for local_host in ("localhost", "127.0.0.1"):
+        if local_host not in ALLOWED_HOSTS:
+            ALLOWED_HOSTS.append(local_host)
 
 # ==================================================
 # INSTALLED APPLICATIONS
@@ -517,6 +527,33 @@ CORS_ALLOWED_ORIGINS = [
     if origin.strip()
 ]
 
+if DEBUG:
+    for local_origin in (
+        "http://localhost:5173",
+        "http://127.0.0.1:5173",
+    ):
+        if local_origin not in CORS_ALLOWED_ORIGINS:
+            CORS_ALLOWED_ORIGINS.append(local_origin)
+
+CORS_ALLOW_CREDENTIALS = False
+CORS_ALLOW_HEADERS = [
+    "accept",
+    "authorization",
+    "content-type",
+    "origin",
+    "user-agent",
+    "x-csrftoken",
+    "x-requested-with",
+]
+CORS_ALLOW_METHODS = [
+    "DELETE",
+    "GET",
+    "OPTIONS",
+    "PATCH",
+    "POST",
+    "PUT",
+]
+
 
 # ==================================================
 # CSRF CONFIGURATION
@@ -529,6 +566,14 @@ CSRF_TRUSTED_ORIGINS = [
     ).split(",")
     if origin.strip()
 ]
+
+if DEBUG:
+    for local_origin in (
+        "http://localhost:5173",
+        "http://127.0.0.1:5173",
+    ):
+        if local_origin not in CSRF_TRUSTED_ORIGINS:
+            CSRF_TRUSTED_ORIGINS.append(local_origin)
 
 
 # ==================================================

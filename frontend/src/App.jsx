@@ -2,7 +2,7 @@ import { lazy, Suspense, useEffect, useRef, useState } from "react";
 import { Link, Navigate, Route, Routes, useLocation, useNavigate, useParams } from "react-router-dom";
 import { ArrowRight, Bell, BusFront, CalendarDays, Clock3, MapPin, Menu, Search, ShieldCheck, X } from "lucide-react";
 import { QRCodeSVG } from "qrcode.react";
-import api, { getErrorMessage } from "./services/api.js";
+import api, { apiOrigin, getErrorMessage } from "./services/api.js";
 import {
   AboutPage,
   ContactPage,
@@ -239,8 +239,7 @@ function AdminDashboard() {
     return () => { active = false; };
   }, []);
 
-  const apiOrigin = new URL(import.meta.env.VITE_API_BASE_URL || "/api/v1", window.location.origin);
-  const djangoAdminUrl = new URL("/admin/", apiOrigin.origin).toString();
+  const djangoAdminUrl = new URL("/admin/", apiOrigin).toString();
   const metrics = [
     ["Users", dashboard?.users?.total],
     ["Buses awaiting verification", dashboard?.resources?.buses_pending_verification],

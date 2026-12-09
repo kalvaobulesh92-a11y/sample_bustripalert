@@ -11,10 +11,10 @@ BusTripAlert is a journey-protection platform foundation for finding eligible bu
 
 ## Local development
 
-1. Copy `.env.example` to `.env` at the repository root and `frontend/.env.example` to `frontend/.env`. Local development defaults to `DJANGO_DEBUG=true`; use a private `DJANGO_SECRET_KEY`.
-2. From `backend/`, create/activate a virtual environment and install dependencies with `python -m pip install -r requirements.txt`. Apply migrations with `python manage.py migrate`.
+1. Copy `.env.example` to `.env` at the repository root if you need to customize Django settings. `frontend/.env.development` selects the local API automatically; no source edits are needed to switch environments.
+2. From `backend/`, create/activate a virtual environment and install dependencies with `python -m pip install -r requirements.txt`. In PowerShell, set `$env:DJANGO_USE_SQLITE="true"` for local SQLite, then apply migrations with `python manage.py migrate`.
 3. Create the four designated accounts with `python manage.py create_panel_users` (details below), then start Django with `python manage.py runserver 127.0.0.1:8000`.
-4. From `frontend/`, run `npm install` and `npm run dev`. Open the Vite URL (normally `http://localhost:5173`). Vite routes unknown paths to the React app during development; `frontend/vercel.json` provides the equivalent SPA rewrite on Vercel.
+4. From `frontend/`, run `npm install` and `npm run dev`. Open `http://localhost:5173`. Vite routes unknown paths to React in development; `frontend/.env.production` selects the Render API during production builds, and `frontend/vercel.json` provides SPA fallback routing on Vercel.
 
 For TiDB Cloud instead of SQLite, set `TIDB_HOST`, `TIDB_PORT`, `TIDB_USER`, `TIDB_PASSWORD`, `TIDB_DATABASE`, and an absolute existing CA certificate path in the ignored root `.env`. TiDB settings require CA-verified TLS and cannot be combined with `DATABASE_URL`. Blank `.env.example` values are placeholders, not usable credentials. See [database setup](docs/DATABASE_SETUP.md).
 

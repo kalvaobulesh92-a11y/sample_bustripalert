@@ -18,11 +18,17 @@ services:
           name: bustripalert-db
           property: connectionString
       - key: DJANGO_ALLOWED_HOSTS
-        sync: false
+        value: sample-bustripalert-1.onrender.com
       - key: CORS_ALLOWED_ORIGINS
-        sync: false
+        value: https://sample-bustripalert.vercel.app
       - key: CSRF_TRUSTED_ORIGINS
+        value: https://sample-bustripalert.vercel.app
+      - key: DJANGO_USE_SQLITE
+        value: "false"
+      - key: BUS_TRIP_DEMO_CUSTOMER_USERNAME
         sync: false
+      - key: PUBLIC_REGISTRATION_ENABLED
+        value: "false"
 databases:
   - name: bustripalert-db
     databaseName: bustripalert
