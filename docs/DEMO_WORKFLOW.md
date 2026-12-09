@@ -25,15 +25,16 @@ Open `/internal/demo-control` as the authenticated Internal Demo user:
 
 1. Search the paginated eligible bus list by bus number, registration number, or bus name, or leave search blank to browse.
 2. Choose a bus, then one of its eligible journeys. The page shows the retrieved route, ordered stops, and published route geometry.
-3. Create a demo session. The backend links a separate `DemoBooking` to the configured demo customer and the journey's verified source/destination.
-4. Start, select the next/previous stop, pause/resume, or end the session. While a target stop is selected, the frontend requests one backend simulation tick per second. Each stop segment is traversed in ten steps along the stored route geometry.
-5. The shared protection rules process these demo updates against `DemoBooking` only. Event records are labelled simulated.
+3. Choose the passenger's boarding stop and a later passenger destination from that journey's ordered stops. The bus route endpoints remain the official stored endpoints.
+4. Create a demo session. The backend links a separate `DemoBooking` to the configured demo customer and validates that both selected passenger stops belong to the route and are correctly ordered.
+5. Set the simulation speed, then start, select the next/previous stop, pause/resume, end, or cancel the session. Each stop segment advances in ten distance-based steps along the stored route geometry. The map shows completed and remaining route, passenger boarding/destination markers, and current/next stops.
+6. The shared protection rules process these demo updates against `DemoBooking` only. A persistent lifecycle stream records session, GPS, stop, alert, communication, response, support, and control events. Demo destination thresholds are evaluated from the simulated position even between route stops.
 
 The bus/journey reference cannot be changed after creation. Deleting a session cascades only its demo-specific records.
 
 ## Customer view and responses
 
-The authenticated designated customer sees the simulated marker and latest timestamp under Customer Tracking. The marker tooltip and surrounding UI explicitly say **SIMULATED**; it must not be interpreted as live GPS. The customer may record `on_bus`, `coming`, `missed_bus`, `pause_alerts`, `resume_alerts`, `cancel_reminders`, `arrived`, or `human_support`. The API authorizes the customer against `DemoBooking.customer` and stores the response on `DemoPassengerResponse`; it does not call the production booking-response service.
+The authenticated designated customer sees the selected passenger stops, simulated marker, route progress, latest timestamp, simulated calls/SMS, support status, lifecycle, and response history under Customer Tracking. The marker tooltip and surrounding UI explicitly say **SIMULATED**; it must not be interpreted as live GPS. The customer can answer or miss a simulated call and play the voice message locally in the configured language when browser speech synthesis supports it. The customer may also record `on_bus`, `coming`, `missed_bus`, `pause_alerts`, `resume_alerts`, `cancel_reminders`, `arrived`, or `human_support`. The API authorizes the customer against `DemoBooking.customer` and stores the response on `DemoPassengerResponse`; a support request is demo-only and never creates a production ticket.
 
 Customer demo activity is read through `GET /api/v1/customer/demo/bookings/` and responses are submitted to `POST /api/v1/customer/demo/bookings/{id}/responses/`. These endpoints require a customer JWT and return only that customer's demo bookings. Demo tokens cannot access these customer endpoints or production APIs.
 
@@ -46,14 +47,15 @@ Customer demo activity is read through `GET /api/v1/customer/demo/bookings/` and
 | GET | `/api/v1/internal/demo/buses/{bus_id}/journeys/` | Eligible journeys, ordered stops, and route geometry |
 | GET/POST | `/api/v1/internal/demo/scenarios/` | List owned sessions / create a demo booking |
 | GET/PATCH/DELETE | `/api/v1/internal/demo/scenarios/{id}/` | Read/update name and notes/delete owned session |
-| POST | `/api/v1/internal/demo/scenarios/{id}/control/` | Session controls: `start`, `next_stop`, `previous_stop`, `pause`, `resume`, `advance`, `end` |
+| POST | `/api/v1/internal/demo/scenarios/{id}/control/` | Session controls: `start`, `next_stop`, `previous_stop`, `pause`, `resume`, `advance`, `end`, `cancel` |
 | GET | `/api/v1/customer/demo/bookings/` | Customer-scoped demo booking, position, and alert history |
 | POST | `/api/v1/customer/demo/bookings/{id}/responses/` | Customer-scoped demo passenger response |
+| POST | `/api/v1/customer/demo/bookings/{id}/calls/{call_id}/` | Customer-scoped simulated call state transition |
 
-`POST /internal/demo/scenarios/` accepts `name`, `notes`, `bus`, and `journey` IDs. The source/destination labels are populated from the selected verified route; callers cannot supply them. The backend creates one demo booking for the designated active customer in the same transaction.
+`POST /internal/demo/scenarios/` accepts `name`, `notes`, `bus`, and `journey` IDs, plus optional `boarding_stop` and `destination_stop` IDs. When omitted, the route endpoints are used. The source/destination labels are populated from the selected verified route; callers cannot supply them. The backend validates the selected passenger stops and creates one demo booking for the designated active customer in the same transaction.
 
 ## Current database and limitations
 
-The local SQLite database was checked on 2026-12-08. It contains four users, one bus, one journey, one pre-existing illustrative scenario, zero demo bookings, and zero demo GPS updates. The bus is active, verified, demo-enabled, and owned by an active operator. Its only journey is a verified private journey with 33 ordered stops and 1,711 route-geometry points, but it is scheduled in the past and is not demo-enabled. It must not be made eligible for a new simulation; a future eligible private journey must be created or selected through the normal workflow and explicitly reviewed in Django Admin. The list API correctly returns an empty result and now reports both reasons. The default configured designated customer `bus_customer` is also absent from this local database, so `BUS_TRIP_DEMO_CUSTOMER_USERNAME` must be set to the intended active customer before scenario creation. No records were reset, enabled, or deleted for this fix.
+The local SQLite database was checked on 2026-12-09. It contains four users, one bus, one journey, zero demo scenarios, zero demo bookings, and zero demo GPS updates. The bus is active, verified, demo-enabled, and owned by an active operator. Its only private journey is scheduled in the past and is not demo-enabled; it must not be made eligible for a new simulation. Create or select a future private journey through the normal workflow and explicitly review it in Django Admin. The eligibility endpoint reports both blockers and returns zero eligible buses. The configured default designated customer is not present as an active customer, so set `BUS_TRIP_DEMO_CUSTOMER_USERNAME` to an intended active customer before scenario creation. No records were reset, enabled, or deleted for this inspection.
 
 Simulated positions are derived by interpolation over the selected route's stored geometry. The simulation requires geometry that matches the verified stop order; routes without usable geometry are not selectable. No live GPS provider, vehicle matching, ETA, fare, RTC schedule change, external notification, or official ticket is involved.

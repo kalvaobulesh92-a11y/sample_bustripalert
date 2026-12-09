@@ -9,7 +9,13 @@ from django.utils import timezone
 from apps.accounts.models import User
 from apps.journeys.models import Journey
 from apps.protection.services import process_demo_gps_update
-from .models import DemoGPSUpdate, DemoScenario
+from .models import (
+    DemoAlertEvent,
+    DemoCallSimulation,
+    DemoGPSUpdate,
+    DemoScenario,
+    DemoSessionEvent,
+)
 
 
 def geometry_points(journey):
@@ -33,6 +39,128 @@ def _distance_squared(point_a, point_b):
     latitude_delta = point_a[1] - point_b[1]
     longitude_delta = (point_a[0] - point_b[0]) * math.cos(math.radians(point_a[1]))
     return latitude_delta * latitude_delta + longitude_delta * longitude_delta
+
+
+def _distance_meters(point_a, point_b):
+    earth_radius_m = 6_371_000
+    latitude_a, latitude_b = math.radians(point_a[1]), math.radians(point_b[1])
+    delta_latitude = latitude_b - latitude_a
+    delta_longitude = math.radians(point_b[0] - point_a[0])
+    haversine = (
+        math.sin(delta_latitude / 2) ** 2
+        + math.cos(latitude_a) * math.cos(latitude_b)
+        * math.sin(delta_longitude / 2) ** 2
+    )
+    return 2 * earth_radius_m * math.asin(math.sqrt(haversine))
+
+
+def _geometry_index_at_distance_fraction(points, start_index, end_index, fraction):
+    if start_index == end_index:
+        return float(start_index)
+    step = 1 if end_index > start_index else -1
+    segments = [
+        (index, index + step, _distance_meters(points[index], points[index + step]))
+        for index in range(start_index, end_index, step)
+    ]
+    total_distance = sum(distance for _, _, distance in segments)
+    if total_distance <= 0:
+        return start_index + (end_index - start_index) * fraction
+
+    remaining_distance = total_distance * max(0.0, min(float(fraction), 1.0))
+    for current_index, next_index, segment_distance in segments:
+        if segment_distance == 0:
+            continue
+        if remaining_distance <= segment_distance:
+            segment_fraction = remaining_distance / segment_distance
+            return current_index + (next_index - current_index) * segment_fraction
+        remaining_distance -= segment_distance
+    return float(end_index)
+
+
+def _distance_at_geometry_index(points, geometry_index):
+    geometry_index = max(0.0, min(float(geometry_index), len(points) - 1))
+    lower_index = int(geometry_index)
+    distance = sum(
+        _distance_meters(points[index], points[index + 1])
+        for index in range(lower_index)
+    )
+    fraction = geometry_index - lower_index
+    if fraction and lower_index + 1 < len(points):
+        distance += _distance_meters(points[lower_index], points[lower_index + 1]) * fraction
+    return distance
+
+
+def route_progress_percent(journey, geometry_index):
+    try:
+        points, stop_indices = stop_geometry_indices(journey)
+    except ValidationError:
+        return None
+    start_distance = _distance_at_geometry_index(points, stop_indices[0])
+    end_distance = _distance_at_geometry_index(points, stop_indices[-1])
+    route_distance = end_distance - start_distance
+    if route_distance <= 0:
+        return None
+    current_distance = _distance_at_geometry_index(points, geometry_index)
+    progress = ((current_distance - start_distance) / route_distance) * 100
+    return round(max(0, min(progress, 100)), 1)
+
+
+def record_session_event(
+    scenario, event_type, description, *, status=DemoSessionEvent.Status.SUCCESS,
+    demo_booking=None, metadata=None, idempotency_key=None,
+):
+    event_data = {
+        "scenario": scenario,
+        "demo_booking": demo_booking,
+        "event_type": event_type,
+        "description": description,
+        "status": status,
+        "metadata": metadata or {},
+    }
+    if idempotency_key:
+        return DemoSessionEvent.objects.get_or_create(
+            idempotency_key=idempotency_key,
+            defaults=event_data,
+        )[0]
+    return DemoSessionEvent.objects.create(**event_data)
+
+
+def cancel_pending_communications(scenario, completed_at):
+    pending_alerts = DemoAlertEvent.objects.select_for_update().filter(
+        demo_booking__scenario=scenario,
+        status__in=(DemoAlertEvent.Status.CREATED, DemoAlertEvent.Status.QUEUED),
+    )
+    for alert in pending_alerts:
+        alert.status = DemoAlertEvent.Status.CANCELLED
+        alert.save(update_fields=("status",))
+        if alert.channel == DemoAlertEvent.Channel.SMS:
+            record_session_event(
+                scenario,
+                DemoSessionEvent.Type.SMS_CANCELLED,
+                "Pending simulated SMS cancelled.",
+                status=DemoSessionEvent.Status.CANCELLED,
+                demo_booking=alert.demo_booking,
+                metadata={"alert_event_id": alert.pk},
+                idempotency_key=f"cancel:sms:{alert.pk}",
+            )
+
+    pending_calls = DemoCallSimulation.objects.select_for_update().filter(
+        alert_event__demo_booking__scenario=scenario,
+        status__in=(DemoCallSimulation.Status.INITIATED, DemoCallSimulation.Status.RINGING),
+    )
+    for call in pending_calls:
+        call.status = DemoCallSimulation.Status.CANCELLED
+        call.completed_at = completed_at
+        call.save(update_fields=("status", "completed_at", "updated_at"))
+        record_session_event(
+            scenario,
+            DemoSessionEvent.Type.CALL_CANCELLED,
+            "Pending simulated call cancelled.",
+            status=DemoSessionEvent.Status.CANCELLED,
+            demo_booking=call.alert_event.demo_booking,
+            metadata={"call_id": call.pk},
+            idempotency_key=f"cancel:call:{call.pk}",
+        )
 
 
 def stop_geometry_indices(journey):
@@ -130,6 +258,18 @@ def _save_location(scenario, points, point_index):
         latitude=scenario.current_latitude,
         recorded_at=now,
     )
+    record_session_event(
+        scenario,
+        DemoSessionEvent.Type.GPS_UPDATED,
+        "Simulated GPS position recorded.",
+        status=DemoSessionEvent.Status.SIMULATED,
+        metadata={
+            "latitude": str(scenario.current_latitude),
+            "longitude": str(scenario.current_longitude),
+            "gps_event_id": str(update.event_id),
+        },
+        idempotency_key=f"gps:{update.event_id}",
+    )
     process_demo_gps_update(update)
     return update
 
@@ -153,6 +293,13 @@ def start_scenario(scenario):
         "status", "current_stop_index", "target_stop_index", "started_at",
         "completed_at", "geometry_index", "movement_ticks", "updated_at",
     ))
+    record_session_event(
+        scenario,
+        DemoSessionEvent.Type.BUS_STARTED,
+        "Demo bus simulation started.",
+        status=DemoSessionEvent.Status.SIMULATED,
+        idempotency_key=f"scenario:{scenario.pk}:started",
+    )
     _save_location(scenario, points, stop_indices[0])
     return scenario
 
@@ -169,11 +316,19 @@ def control_scenario(scenario, action):
             raise ValidationError("Only a running demo can be paused.")
         scenario.status = DemoScenario.Status.PAUSED
         scenario.save(update_fields=("status", "updated_at"))
+        record_session_event(
+            scenario, DemoSessionEvent.Type.BUS_PAUSED, "Demo bus simulation paused.",
+            status=DemoSessionEvent.Status.SIMULATED,
+        )
     elif action == "resume":
         if scenario.status != DemoScenario.Status.PAUSED:
             raise ValidationError("Only a paused demo can be resumed.")
         scenario.status = DemoScenario.Status.RUNNING
         scenario.save(update_fields=("status", "updated_at"))
+        record_session_event(
+            scenario, DemoSessionEvent.Type.BUS_RESUMED, "Demo bus simulation resumed.",
+            status=DemoSessionEvent.Status.SIMULATED,
+        )
     elif action in ("next_stop", "previous_stop"):
         if scenario.status not in (DemoScenario.Status.RUNNING, DemoScenario.Status.PAUSED):
             raise ValidationError("Start the demo before selecting a stop.")
@@ -187,10 +342,33 @@ def control_scenario(scenario, action):
         scenario.target_stop_index = target_index
         scenario.movement_ticks = 0
         scenario.save(update_fields=("target_stop_index", "movement_ticks", "updated_at"))
+        stops = list(scenario.journey.route.route_stops.select_related("stop").order_by("sequence"))
+        target_stop = stops[target_index].stop
+        record_session_event(
+            scenario,
+            DemoSessionEvent.Type.STOP_SELECTED,
+            f"Demo route movement selected {target_stop.name}.",
+            status=DemoSessionEvent.Status.SIMULATED,
+            metadata={"stop_id": target_stop.pk, "stop_index": target_index},
+        )
     elif action == "advance":
         if scenario.status != DemoScenario.Status.RUNNING:
             raise ValidationError("Only a running demo can advance.")
-        points, stop_indices = stop_geometry_indices(scenario.journey)
+        try:
+            points, stop_indices = stop_geometry_indices(scenario.journey)
+        except ValidationError as error:
+            scenario.status = DemoScenario.Status.FAILED
+            scenario.completed_at = timezone.now()
+            scenario.save(update_fields=("status", "completed_at", "updated_at"))
+            record_session_event(
+                scenario,
+                DemoSessionEvent.Type.DEMO_FAILED,
+                "Demo movement stopped because the route geometry is invalid.",
+                status=DemoSessionEvent.Status.FAILED,
+                metadata={"error": error.messages},
+            )
+            cancel_pending_communications(scenario, scenario.completed_at)
+            return scenario
         start_geometry_index = stop_indices[scenario.current_stop_index]
         target_geometry_index = stop_indices[scenario.target_stop_index]
         if target_geometry_index == start_geometry_index:
@@ -199,25 +377,54 @@ def control_scenario(scenario, action):
             return scenario
         scenario.movement_ticks = min(scenario.movement_ticks + 1, 10)
         fraction = scenario.movement_ticks / 10
-        next_geometry_index = start_geometry_index + (
-            target_geometry_index - start_geometry_index
-        ) * fraction
+        next_geometry_index = _geometry_index_at_distance_fraction(
+            points, start_geometry_index, target_geometry_index, fraction,
+        )
         if scenario.movement_ticks == 10:
             scenario.current_stop_index = scenario.target_stop_index
-        _save_location(scenario, points, next_geometry_index)
+        update = _save_location(scenario, points, next_geometry_index)
         if scenario.movement_ticks == 10:
+            stops = list(scenario.journey.route.route_stops.select_related("stop").order_by("sequence"))
+            reached_stop = stops[scenario.current_stop_index].stop
+            record_session_event(
+                scenario,
+                DemoSessionEvent.Type.STOP_REACHED,
+                f"Demo bus reached {reached_stop.name}.",
+                status=DemoSessionEvent.Status.SIMULATED,
+                metadata={"stop_id": reached_stop.pk, "stop_index": scenario.current_stop_index},
+                idempotency_key=f"stop:{update.event_id}",
+            )
             scenario.movement_ticks = 0
             scenario.save(update_fields=("movement_ticks", "updated_at"))
         scenario.refresh_from_db(fields=(
             "current_stop_index", "geometry_index", "current_latitude",
             "current_longitude", "last_gps_at", "movement_ticks",
         ))
-    elif action == "end":
-        if scenario.status == DemoScenario.Status.COMPLETED:
+    elif action in ("end", "cancel"):
+        if scenario.status in (
+            DemoScenario.Status.COMPLETED, DemoScenario.Status.CANCELLED,
+            DemoScenario.Status.FAILED,
+        ):
             return scenario
-        scenario.status = DemoScenario.Status.COMPLETED
+        cancelled = action == "cancel"
+        scenario.status = (
+            DemoScenario.Status.CANCELLED if cancelled else DemoScenario.Status.COMPLETED
+        )
         scenario.completed_at = timezone.now()
         scenario.save(update_fields=("status", "completed_at", "updated_at"))
+        cancel_pending_communications(scenario, scenario.completed_at)
+        event_type = (
+            DemoSessionEvent.Type.DEMO_CANCELLED if cancelled
+            else DemoSessionEvent.Type.DEMO_ENDED
+        )
+        record_session_event(
+            scenario,
+            event_type,
+            "Demo session cancelled." if cancelled else "Demo session completed.",
+            status=DemoSessionEvent.Status.CANCELLED if cancelled else DemoSessionEvent.Status.SUCCESS,
+        )
     else:
-        raise ValidationError({"action": "Choose start, next_stop, previous_stop, pause, resume, advance, or end."})
+        raise ValidationError({
+            "action": "Choose start, next_stop, previous_stop, pause, resume, advance, end, or cancel."
+        })
     return scenario

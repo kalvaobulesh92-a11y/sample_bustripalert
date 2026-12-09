@@ -188,6 +188,21 @@ describe("BusTripAlert routes", () => {
     expect(await screen.findByRole("heading", { name: "Manage your journeys" })).toBeInTheDocument();
   });
 
+  it("renders an owner-scoped operator tracking console", async () => {
+    sessionStorage.setItem("accessToken", "test-access");
+    sessionStorage.setItem("refreshToken", "test-refresh");
+    vi.mocked(api.get).mockImplementation((url) => Promise.resolve({
+      data: url === "/auth/me/"
+        ? { id: 2, username: "operator", role: "operator" }
+        : url === "/operator/journeys/"
+          ? { results: [{ id: 42, journey_source: "private", source_name: "Hyderabad", destination_name: "Warangal", departure_time: "2026-12-10T09:00:00Z" }] }
+          : { results: [] },
+    }));
+    render(<MemoryRouter initialEntries={["/operator/tracking"]}><App /></MemoryRouter>);
+    expect(await screen.findByRole("heading", { name: "Journey tracking" })).toBeInTheDocument();
+    expect(screen.getByText(/Submit operator-reported production GPS updates/)).toBeInTheDocument();
+  });
+
   it("routes an authenticated administrator to the backend-backed admin dashboard", async () => {
     vi.mocked(api.post).mockResolvedValue({ data: { access: "access", refresh: "refresh" } });
     vi.mocked(api.get).mockImplementation((url) => Promise.resolve({
@@ -699,7 +714,11 @@ describe("BusTripAlert routes", () => {
             name: "Verified Route",
             source_name: "Origin",
             destination_name: "Destination",
-            ordered_stops: [],
+            ordered_stops: [
+              { sequence: 1, stop: { id: 21, name: "Origin Stop" } },
+              { sequence: 2, stop: { id: 22, name: "Intermediate Stop" } },
+              { sequence: 3, stop: { id: 23, name: "Passenger Destination" } },
+            ],
           },
         }] } });
       }
@@ -709,6 +728,7 @@ describe("BusTripAlert routes", () => {
 
     render(<MemoryRouter initialEntries={["/internal/demo-control"]}><App /></MemoryRouter>);
     expect(await screen.findByRole("heading", { name: "Internal Demo Control" })).toBeInTheDocument();
+    expect(screen.getByLabelText("Simulation movement speed")).toHaveValue("1000");
     fireEvent.change(screen.getByLabelText("Eligible bus"), { target: { value: "8" } });
     fireEvent.change(await screen.findByLabelText("Journey for selected bus"), { target: { value: "12" } });
     fireEvent.change(screen.getByLabelText("Scenario name"), { target: { value: "Route rehearsal" } });
@@ -719,6 +739,8 @@ describe("BusTripAlert routes", () => {
       notes: "",
       bus: 8,
       journey: 12,
+      boarding_stop: 21,
+      destination_stop: 23,
     }));
     expect(screen.getByText(/Demo bookings, simulated GPS, alerts, and responses are stored separately/)).toBeInTheDocument();
   });
@@ -817,6 +839,7 @@ describe("BusTripAlert routes", () => {
   it("shows simulated journey tracking to the customer and posts responses only to the demo endpoint", async () => {
     sessionStorage.setItem("accessToken", "test-access");
     sessionStorage.setItem("refreshToken", "test-refresh");
+    let simulatedCallStatus = "ringing";
     vi.mocked(api.get).mockImplementation((url) => {
       if (url === "/auth/me/") {
         return Promise.resolve({ data: { id: 1, username: "bus_customer", role: "customer" } });
@@ -827,7 +850,39 @@ describe("BusTripAlert routes", () => {
           status: "confirmed",
           alerts_paused: false,
           responses_allowed: true,
-          alert_events: [],
+          boarding_stop_name: "Origin Stop",
+          destination_stop_name: "Destination Stop",
+          alert_events: [
+            {
+              id: 5,
+              stage: "boarding:before:1",
+              channel: "voice",
+              status: "simulated",
+              content: "Your boarding point is one stop ahead.",
+              created_at: "2031-02-20T08:05:00Z",
+              call: {
+                id: 55,
+                status: simulatedCallStatus,
+                voice_language: "te-IN",
+                started_at: "2031-02-20T08:05:00Z",
+              },
+            },
+            {
+              id: 6,
+              stage: "boarding:before:1",
+              channel: "sms",
+              status: "simulated",
+              content: "Your boarding point is one stop ahead.",
+              created_at: "2031-02-20T08:05:00Z",
+            },
+          ],
+          support_request: {
+            id: 90,
+            status: "open",
+            description: "Passenger requested demo human support.",
+            created_at: "2031-02-20T08:05:00Z",
+          },
+          passenger_responses: [],
           latest_gps: { latitude: "17.000000", longitude: "78.000000", recorded_at: "2031-02-20T08:05:00Z" },
           scenario: {
             id: 33,
@@ -835,6 +890,17 @@ describe("BusTripAlert routes", () => {
             source_label: "Origin",
             destination_label: "Destination",
             bus_number: "TS 09 AB 1234",
+            started_at: "2031-02-20T08:05:00Z",
+            route_progress_percent: 25,
+            current_stop_index: 0,
+            target_stop_index: 1,
+            lifecycle_events: [{
+              id: 70,
+              event_type: "bus_started",
+              description: "Demo bus simulation started.",
+              status: "simulated",
+              created_at: "2031-02-20T08:05:00Z",
+            }],
             route_details: {
               id: 2,
               name: "Verified Route",
@@ -846,11 +912,43 @@ describe("BusTripAlert routes", () => {
       }
       return Promise.resolve({ data: { results: [] } });
     });
-    vi.mocked(api.post).mockResolvedValue({ data: { message: "Demo response recorded." } });
+    vi.mocked(api.post).mockImplementation((url, payload) => {
+      if (url.includes("/calls/")) {
+        simulatedCallStatus = {
+          answer: "connected",
+          play_message: "message_playing",
+          complete: "completed",
+        }[payload.action] || "ringing";
+        return Promise.resolve({
+          data: { id: 55, status: simulatedCallStatus, voice_language: "te-IN" },
+        });
+      }
+      return Promise.resolve({ data: { message: "Demo response recorded." } });
+    });
 
     render(<MemoryRouter initialEntries={["/customer/tracking"]}><App /></MemoryRouter>);
     expect(await screen.findByRole("heading", { name: "Demo journey tracking" })).toBeInTheDocument();
     expect(screen.getByText(/SIMULATED — INTERNAL DEMO ONLY/)).toBeInTheDocument();
+    expect(screen.getByText(/Passenger boarding: Origin Stop · Passenger destination: Destination Stop/)).toBeInTheDocument();
+    expect(screen.getByText(/SIMULATED INCOMING CALL · RINGING/)).toBeInTheDocument();
+    expect(screen.getByText(/SIMULATED SMS/)).toBeInTheDocument();
+    expect(screen.getByText(/SIMULATED SUPPORT REQUEST · OPEN/)).toBeInTheDocument();
+    expect(screen.getByRole("heading", { name: "Demo session lifecycle" })).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "Answer simulated call" }));
+    await waitFor(() => expect(api.post).toHaveBeenCalledWith(
+      "/customer/demo/bookings/19/calls/55/",
+      { action: "answer" },
+    ));
+    fireEvent.click(await screen.findByRole("button", { name: "Play voice message" }));
+    await waitFor(() => expect(api.post).toHaveBeenCalledWith(
+      "/customer/demo/bookings/19/calls/55/",
+      { action: "play_message" },
+    ));
+    fireEvent.click(await screen.findByRole("button", { name: "Mark call complete" }));
+    await waitFor(() => expect(api.post).toHaveBeenCalledWith(
+      "/customer/demo/bookings/19/calls/55/",
+      { action: "complete" },
+    ));
     fireEvent.click(screen.getByRole("button", { name: "I am on the demo bus" }));
     await waitFor(() => expect(api.post).toHaveBeenCalledWith(
       "/customer/demo/bookings/19/responses/",

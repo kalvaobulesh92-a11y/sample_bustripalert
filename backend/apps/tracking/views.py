@@ -37,3 +37,27 @@ class GPSUpdateCreateView(generics.CreateAPIView):
         self.perform_create(serializer)
         result = GPSUpdateSerializer(self._record).data
         return Response(result, status=status.HTTP_200_OK if self._already_received else status.HTTP_201_CREATED)
+
+
+class OperatorGPSUpdateListView(generics.ListAPIView):
+    serializer_class = GPSUpdateSerializer
+    permission_classes = [permissions.IsAuthenticated]
+
+    def get_queryset(self):
+        user = self.request.user
+        if user.role != "operator":
+            raise PermissionDenied("Operator access is required.")
+
+        queryset = GPSUpdate.objects.filter(
+            journey__bus__operator=user,
+        ).select_related("journey", "journey__bus", "journey__route")
+
+        journey_id = self.request.query_params.get("journey")
+        if journey_id:
+            try:
+                journey_id = int(journey_id)
+            except (TypeError, ValueError):
+                from rest_framework.exceptions import ValidationError
+                raise ValidationError({"journey": "Journey must be an integer identifier."})
+            queryset = queryset.filter(journey_id=journey_id)
+        return queryset

@@ -29,13 +29,3 @@ urlpatterns = [
     path("api/v1/", include("apps.protection.urls")),
     path("api/v1/", include("apps.support.urls")),
 ]
-
-from django.http import JsonResponse
-from django.urls import path
-
-def health_check(request):
-    return JsonResponse({"status": "healthy"})
-
-urlpatterns = [
-    path("health/", health_check),
-]

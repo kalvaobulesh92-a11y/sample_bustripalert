@@ -18,20 +18,30 @@ from apps.fleet.models import Bus
 from apps.journeys.models import Journey
 from apps.protection.response_services import ACTION_MESSAGES
 from .models import (
+    DemoCallSimulation,
     DemoBooking,
     DemoPassengerResponse,
     DemoScenario,
+    DemoSessionEvent,
+    DemoSupportRequest,
 )
 from .permissions import IsInternalDemoUser
 from .serializers import (
     DemoBusSerializer,
+    DemoCallActionSerializer,
+    DemoCallSimulationSerializer,
     DemoCustomerBookingSerializer,
     DemoJourneySerializer,
     DemoPassengerResponseSerializer,
     DemoScenarioControlSerializer,
     DemoScenarioSerializer,
 )
-from .services import control_scenario, stop_geometry_indices
+from .services import (
+    cancel_pending_communications,
+    control_scenario,
+    record_session_event,
+    stop_geometry_indices,
+)
 
 
 DEMO_ELIGIBLE_JOURNEY_STATUSES = (Journey.Status.SCHEDULED, Journey.Status.RUNNING)
@@ -206,9 +216,92 @@ def demo_eligibility_summary():
                 "future-or-running requirements."
             )
 
+    customer = User.objects.filter(
+        username=customer_name,
+        role=User.Role.CUSTOMER,
+        is_active=True,
+    ).first()
+    authorized_demo_user = User.objects.filter(
+        username=getattr(settings, "BUS_TRIP_DEMO_OPERATOR_USERNAME", ""),
+        role=User.Role.DEMO,
+        is_active=True,
+    ).exists() if getattr(settings, "BUS_TRIP_DEMO_OPERATOR_USERNAME", "") else True
+    active_verified_bus = eligible_bus_base.exists()
+    demo_enabled_bus = active_verified_bus
+    eligible_private_journey = eligible_journey_count > 0
+    checks = [
+        {
+            "name": "Authorized demo user",
+            "passed": authorized_demo_user,
+            "detail": "The current account has an authorized DEMO role.",
+            "action": "Sign in with an account whose role is DEMO.",
+        },
+        {
+            "name": "Configured designated demo customer",
+            "passed": customer_ready,
+            "detail": f"Configured customer '{customer_name}' exists, is active, and has the customer role.",
+            "action": f"Set BUS_TRIP_DEMO_CUSTOMER_USERNAME to an existing active customer account (current: '{customer_name}').",
+        },
+        {
+            "name": "Active and verified private bus",
+            "passed": active_verified_bus,
+            "detail": "An active, verified private bus is available.",
+            "action": "Activate and verify a private bus, and assign it to an active operator account.",
+        },
+        {
+            "name": "Bus explicitly enabled for demo use",
+            "passed": demo_enabled_bus,
+            "detail": "The available bus has demo_eligible enabled.",
+            "action": "In Django Admin, explicitly enable demo_eligible on the bus.",
+        },
+        {
+            "name": "Active and verified private journey",
+            "passed": eligible_private_journey,
+            "detail": "An active or future private journey is eligible.",
+            "action": "Configure a SCHEDULED future journey or RUNNING private journey with a verified bus.",
+        },
+        {
+            "name": "Journey explicitly enabled for demo use",
+            "passed": counts["demo_enabled_private_journeys"] > 0,
+            "detail": "At least one linked private journey is explicitly demo-enabled.",
+            "action": "An authorized administrator must set demo_eligible explicitly on the journey.",
+        },
+        {
+            "name": "Journey departure date/time eligibility",
+            "passed": counts["past_scheduled_private_journeys"] == 0 and eligible_private_journey,
+            "detail": "At least one scheduled journey is in the future or is currently running.",
+            "action": "Choose a valid future SCHEDULED journey or RUNNING journey.",
+        },
+        {
+            "name": "Valid ordered journey stops",
+            "passed": eligible_private_journey,
+            "detail": "Eligible journeys have verified, ordered stops.",
+            "action": "Correct route stop order and verify every stop in Django Admin.",
+        },
+        {
+            "name": "Valid route geometry",
+            "passed": counts["candidate_journeys_with_invalid_route_data"] == 0 and eligible_private_journey,
+            "detail": "Eligible journeys have route geometry matched to ordered stops.",
+            "action": "Provide valid route_geometry and coordinates that match the verified route stops.",
+        },
+        {
+            "name": "Eligible boarding point",
+            "passed": eligible_private_journey,
+            "detail": "Verified boarding stops are available on eligible journeys.",
+            "action": "Select a verified stop from the selected journey as the boarding point.",
+        },
+        {
+            "name": "Eligible passenger destination",
+            "passed": eligible_private_journey,
+            "detail": "A later verified destination stop is available.",
+            "action": "Select a verified route stop that follows the boarding point.",
+        },
+    ]
+
     return {
         "counts": counts,
         "reasons": reasons,
+        "checks": checks,
         "demo_customer_ready": customer_ready,
         "demo_customer_warning": "" if customer_ready else (
             "The configured designated demo customer account is missing or inactive. "
@@ -300,7 +393,14 @@ class DemoScenarioListCreateView(generics.ListCreateAPIView):
     def get_queryset(self):
         return DemoScenario.objects.filter(owner=self.request.user).select_related(
             "bus", "journey__route", "journey__route__source", "journey__route__destination",
-        ).prefetch_related("journey__route__route_stops__stop")
+            "demo_booking__boarding_stop", "demo_booking__destination_stop",
+        ).prefetch_related(
+            "journey__route__route_stops__stop",
+            "demo_booking__alert_events__call_simulation",
+            "demo_booking__passenger_responses",
+            "demo_booking__support_request",
+            "events",
+        )
 
     def perform_create(self, serializer):
         serializer.save(owner=self.request.user)
@@ -313,7 +413,14 @@ class DemoScenarioDetailView(generics.RetrieveUpdateDestroyAPIView):
     def get_queryset(self):
         return DemoScenario.objects.filter(owner=self.request.user).select_related(
             "bus", "journey__route", "journey__route__source", "journey__route__destination",
-        ).prefetch_related("journey__route__route_stops__stop")
+            "demo_booking__boarding_stop", "demo_booking__destination_stop",
+        ).prefetch_related(
+            "journey__route__route_stops__stop",
+            "demo_booking__alert_events__call_simulation",
+            "demo_booking__passenger_responses",
+            "demo_booking__support_request",
+            "events",
+        )
 
 
 class DemoScenarioControlView(APIView):
@@ -329,6 +436,16 @@ class DemoScenarioControlView(APIView):
         try:
             scenario = control_scenario(scenario, serializer.validated_data["action"])
         except DjangoValidationError as error:
+            record_session_event(
+                scenario,
+                DemoSessionEvent.Type.CONTROL_ACTION_FAILED,
+                "A demo control action was rejected.",
+                status=DemoSessionEvent.Status.FAILED,
+                metadata={
+                    "action": serializer.validated_data["action"],
+                    "error": error.messages,
+                },
+            )
             raise ValidationError(error.messages) from error
         scenario.refresh_from_db()
         return Response(DemoScenarioSerializer(scenario).data)
@@ -345,9 +462,13 @@ class CustomerDemoBookingListView(generics.ListAPIView):
         ).select_related(
             "scenario__bus", "scenario__journey__route",
             "scenario__journey__route__source", "scenario__journey__route__destination",
+            "boarding_stop", "destination_stop",
         ).prefetch_related(
             "scenario__journey__route__route_stops__stop",
-            "alert_events", "passenger_responses",
+            "scenario__events",
+            "alert_events__call_simulation",
+            "passenger_responses",
+            "support_request",
         ).order_by("-created_at")
 
 
@@ -366,13 +487,46 @@ class CustomerDemoPassengerResponseView(APIView):
         booking = self.get_booking(request, booking_id)
         if (
             booking.status != DemoBooking.Status.CONFIRMED
-            or booking.scenario.status == DemoScenario.Status.COMPLETED
+            or booking.scenario.status in (
+                DemoScenario.Status.COMPLETED,
+                DemoScenario.Status.CANCELLED,
+                DemoScenario.Status.FAILED,
+            )
         ):
-            raise ValidationError("Passenger responses are unavailable for a completed demo session.")
+            raise ValidationError(
+                "Passenger responses are unavailable for an ended, cancelled, or failed demo session."
+            )
         serializer = DemoPassengerResponseSerializer(data=request.data)
         serializer.is_valid(raise_exception=True)
         action = serializer.validated_data["action"]
         response = DemoPassengerResponse.objects.create(demo_booking=booking, action=action)
+        record_session_event(
+            booking.scenario,
+            DemoSessionEvent.Type.PASSENGER_RESPONSE,
+            f"Demo customer submitted {action.replace('_', ' ')}.",
+            status=DemoSessionEvent.Status.SIMULATED,
+            demo_booking=booking,
+            metadata={"response_id": response.pk, "action": action},
+            idempotency_key=f"response:{response.pk}",
+        )
+        if action == DemoPassengerResponse.Action.HUMAN_SUPPORT:
+            support_request, created = DemoSupportRequest.objects.get_or_create(
+                demo_booking=booking,
+                defaults={
+                    "customer": booking.customer,
+                    "description": "Passenger requested demo human support.",
+                },
+            )
+            if created:
+                record_session_event(
+                    booking.scenario,
+                    DemoSessionEvent.Type.HUMAN_SUPPORT,
+                    "Demo human support request recorded; no production ticket was created.",
+                    status=DemoSessionEvent.Status.SIMULATED,
+                    demo_booking=booking,
+                    metadata={"support_request_id": support_request.pk},
+                    idempotency_key=f"support:{support_request.pk}:created",
+                )
         if action == DemoPassengerResponse.Action.ON_BUS:
             booking.boarding_alerts_stopped = True
         elif action == DemoPassengerResponse.Action.ARRIVED:
@@ -391,7 +545,141 @@ class CustomerDemoPassengerResponseView(APIView):
             "boarding_alerts_stopped", "destination_alerts_stopped",
             "alerts_paused", "reminders_cancelled_at",
         ))
+        if action in (
+            DemoPassengerResponse.Action.PAUSE_ALERTS,
+            DemoPassengerResponse.Action.CANCEL_REMINDERS,
+        ):
+            cancel_pending_communications(booking.scenario, timezone.now())
+        if action in (
+            DemoPassengerResponse.Action.ON_BUS,
+            DemoPassengerResponse.Action.COMING,
+            DemoPassengerResponse.Action.MISSED_BUS,
+            DemoPassengerResponse.Action.ARRIVED,
+            DemoPassengerResponse.Action.HUMAN_SUPPORT,
+        ):
+            call = DemoCallSimulation.objects.select_for_update().filter(
+                alert_event__demo_booking=booking,
+                status__in=(
+                    DemoCallSimulation.Status.RINGING,
+                    DemoCallSimulation.Status.CONNECTED,
+                    DemoCallSimulation.Status.MESSAGE_PLAYING,
+                ),
+            ).order_by("-started_at").first()
+            if call:
+                call.status = DemoCallSimulation.Status.RESPONSE_RECEIVED
+                call.save(update_fields=("status", "updated_at"))
+                record_session_event(
+                    booking.scenario,
+                    DemoSessionEvent.Type.CALL_RESPONSE_RECEIVED,
+                    "Passenger response received during the simulated call.",
+                    status=DemoSessionEvent.Status.SIMULATED,
+                    demo_booking=booking,
+                    metadata={"call_id": call.pk, "response_id": response.pk},
+                    idempotency_key=f"call:{call.pk}:response:{response.pk}",
+                )
         return Response({
             "response": DemoPassengerResponseSerializer(response).data,
-            "message": ACTION_MESSAGES[action],
+            "message": (
+                "Simulated demo support request recorded. No production support ticket was created."
+                if action == DemoPassengerResponse.Action.HUMAN_SUPPORT
+                else ACTION_MESSAGES[action]
+            ),
         })
+
+
+class CustomerDemoCallSimulationView(APIView):
+    permission_classes = [permissions.IsAuthenticated, IsCustomer]
+
+    @transaction.atomic
+    def post(self, request, booking_id, call_id):
+        booking = get_object_or_404(
+            DemoBooking.objects.select_for_update().select_related("scenario"),
+            pk=booking_id,
+            customer=request.user,
+        )
+        if booking.scenario.status in (
+            DemoScenario.Status.COMPLETED,
+            DemoScenario.Status.CANCELLED,
+            DemoScenario.Status.FAILED,
+        ):
+            raise ValidationError(
+                "Calls are unavailable for an ended, cancelled, or failed demo session."
+            )
+        call = get_object_or_404(
+            DemoCallSimulation.objects.select_for_update().select_related(
+                "alert_event__demo_booking",
+            ),
+            pk=call_id,
+            alert_event__demo_booking=booking,
+        )
+        serializer = DemoCallActionSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        action = serializer.validated_data["action"]
+        transitions = {
+            "answer": (
+                DemoCallSimulation.Status.RINGING,
+                DemoCallSimulation.Status.CONNECTED,
+                DemoSessionEvent.Type.CALL_CONNECTED,
+                "Demo customer answered the simulated call.",
+            ),
+            "play_message": (
+                DemoCallSimulation.Status.CONNECTED,
+                DemoCallSimulation.Status.MESSAGE_PLAYING,
+                DemoSessionEvent.Type.CALL_MESSAGE_PLAYING,
+                "Simulated voice message playback started.",
+            ),
+            "complete": (
+                DemoCallSimulation.Status.MESSAGE_PLAYING,
+                DemoCallSimulation.Status.COMPLETED,
+                DemoSessionEvent.Type.CALL_COMPLETED,
+                "Simulated voice message playback completed.",
+            ),
+            "miss": (
+                DemoCallSimulation.Status.RINGING,
+                DemoCallSimulation.Status.MISSED,
+                DemoSessionEvent.Type.CALL_MISSED,
+                "Demo customer missed the simulated call.",
+            ),
+            "fail": (
+                (
+                    DemoCallSimulation.Status.INITIATED,
+                    DemoCallSimulation.Status.RINGING,
+                    DemoCallSimulation.Status.CONNECTED,
+                    DemoCallSimulation.Status.MESSAGE_PLAYING,
+                ),
+                DemoCallSimulation.Status.FAILED,
+                DemoSessionEvent.Type.CALL_FAILED,
+                "Simulated call failed.",
+            ),
+        }
+        expected_status, next_status, event_type, description = transitions[action]
+        expected_statuses = (
+            expected_status if isinstance(expected_status, tuple) else (expected_status,)
+        )
+        if call.status not in expected_statuses:
+            raise ValidationError(
+                f"The call cannot {action.replace('_', ' ')} while it is {call.status}."
+            )
+        now = timezone.now()
+        call.status = next_status
+        fields = ["status", "updated_at"]
+        if action == "answer":
+            call.connected_at = now
+            fields.append("connected_at")
+        elif action in ("complete", "miss", "fail"):
+            call.completed_at = now
+            fields.append("completed_at")
+            if call.connected_at:
+                call.duration_seconds = max(0, int((now - call.connected_at).total_seconds()))
+                fields.append("duration_seconds")
+        call.save(update_fields=fields)
+        record_session_event(
+            booking.scenario,
+            event_type,
+            description,
+            status=DemoSessionEvent.Status.SIMULATED,
+            demo_booking=booking,
+            metadata={"call_id": call.pk, "action": action},
+            idempotency_key=f"call:{call.pk}:{next_status}",
+        )
+        return Response(DemoCallSimulationSerializer(call).data)

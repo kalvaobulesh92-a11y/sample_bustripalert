@@ -13,6 +13,8 @@ class DemoScenario(models.Model):
         RUNNING = "running", "Running"
         PAUSED = "paused", "Paused"
         COMPLETED = "completed", "Completed"
+        CANCELLED = "cancelled", "Cancelled"
+        FAILED = "failed", "Failed"
 
     owner = models.ForeignKey(
         settings.AUTH_USER_MODEL,
@@ -106,11 +108,16 @@ class DemoAlertEvent(models.Model):
     class Status(models.TextChoices):
         SIMULATED = "simulated", "Simulated"
         CANCELLED = "cancelled", "Cancelled"
+        CREATED = "created", "Created"
+        QUEUED = "queued", "Queued"
+        SENT_SIMULATED = "sent_simulated", "Sent (simulated)"
+        DELIVERED_SIMULATED = "delivered_simulated", "Delivered (simulated)"
+        FAILED_SIMULATED = "failed_simulated", "Failed (simulated)"
 
     demo_booking = models.ForeignKey(DemoBooking, related_name="alert_events", on_delete=models.CASCADE)
     stage = models.CharField(max_length=40)
     channel = models.CharField(max_length=8, choices=Channel.choices)
-    status = models.CharField(max_length=12, choices=Status.choices, default=Status.SIMULATED)
+    status = models.CharField(max_length=24, choices=Status.choices, default=Status.SIMULATED)
     content = models.TextField()
     created_at = models.DateTimeField(auto_now_add=True)
     processed_at = models.DateTimeField(null=True, blank=True)
@@ -146,3 +153,112 @@ class DemoPassengerResponse(models.Model):
     class Meta:
         ordering = ("-created_at",)
         indexes = [models.Index(fields=("demo_booking", "created_at"))]
+
+
+class DemoSessionEvent(models.Model):
+    class Type(models.TextChoices):
+        SESSION_CREATED = "demo_session_created", "Demo session created"
+        BUS_SELECTED = "bus_selected", "Bus selected"
+        JOURNEY_SELECTED = "journey_selected", "Journey selected"
+        BOOKING_CREATED = "demo_booking_created", "Demo booking created"
+        BUS_STARTED = "bus_started", "Bus started"
+        GPS_UPDATED = "gps_updated", "GPS updated"
+        STOP_SELECTED = "stop_selected", "Stop selected"
+        STOP_REACHED = "stop_reached", "Stop reached"
+        BOARDING_ALERT = "boarding_alert_triggered", "Boarding alert triggered"
+        DESTINATION_ALERT = "destination_alert_triggered", "Destination alert triggered"
+        CALL_INITIATED = "call_initiated", "Call initiated"
+        CALL_RINGING = "call_ringing", "Call ringing"
+        CALL_CONNECTED = "call_connected", "Call connected"
+        CALL_MESSAGE_PLAYING = "call_message_playing", "Call message playing"
+        CALL_RESPONSE_RECEIVED = "call_response_received", "Call response received"
+        CALL_COMPLETED = "call_completed", "Call completed"
+        CALL_MISSED = "call_missed", "Call missed"
+        CALL_FAILED = "call_failed", "Call failed"
+        CALL_CANCELLED = "call_cancelled", "Call cancelled"
+        SMS_CREATED = "sms_created", "SMS created"
+        SMS_DELIVERED = "sms_delivered_simulated", "SMS delivered (simulated)"
+        SMS_CANCELLED = "sms_cancelled", "SMS cancelled"
+        PASSENGER_RESPONSE = "passenger_response_received", "Passenger response received"
+        HUMAN_SUPPORT = "human_support_requested", "Human support requested"
+        BUS_PAUSED = "bus_paused", "Bus paused"
+        BUS_RESUMED = "bus_resumed", "Bus resumed"
+        DEMO_ENDED = "demo_ended", "Demo ended"
+        DEMO_CANCELLED = "demo_cancelled", "Demo cancelled"
+        DEMO_FAILED = "demo_failed", "Demo failed"
+        CONTROL_ACTION_FAILED = "control_action_failed", "Control action failed"
+
+    class Status(models.TextChoices):
+        SUCCESS = "success", "Success"
+        SIMULATED = "simulated", "Simulated"
+        FAILED = "failed", "Failed"
+        CANCELLED = "cancelled", "Cancelled"
+
+    scenario = models.ForeignKey(
+        DemoScenario, related_name="events", on_delete=models.CASCADE,
+    )
+    demo_booking = models.ForeignKey(
+        DemoBooking, related_name="session_events",
+        null=True, blank=True, on_delete=models.SET_NULL,
+    )
+    event_type = models.CharField(max_length=48, choices=Type.choices)
+    description = models.CharField(max_length=240)
+    status = models.CharField(max_length=12, choices=Status.choices, default=Status.SUCCESS)
+    metadata = models.JSONField(default=dict, blank=True)
+    idempotency_key = models.CharField(max_length=180, unique=True, null=True, blank=True)
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        ordering = ("created_at", "id")
+        indexes = [
+            models.Index(fields=("scenario", "created_at")),
+            models.Index(fields=("event_type", "status")),
+        ]
+
+
+class DemoSupportRequest(models.Model):
+    class Status(models.TextChoices):
+        OPEN = "open", "Open"
+        RESOLVED = "resolved", "Resolved"
+
+    demo_booking = models.OneToOneField(
+        DemoBooking, related_name="support_request", on_delete=models.CASCADE,
+    )
+    customer = models.ForeignKey(
+        settings.AUTH_USER_MODEL, related_name="demo_support_requests",
+        on_delete=models.PROTECT,
+    )
+    description = models.CharField(max_length=240, default="Passenger requested demo human support.")
+    status = models.CharField(max_length=12, choices=Status.choices, default=Status.OPEN)
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        ordering = ("-created_at",)
+
+
+class DemoCallSimulation(models.Model):
+    class Status(models.TextChoices):
+        INITIATED = "initiated", "Call initiated"
+        RINGING = "ringing", "Ringing"
+        CONNECTED = "connected", "Connected"
+        MESSAGE_PLAYING = "message_playing", "Message playing"
+        RESPONSE_RECEIVED = "response_received", "Response received"
+        COMPLETED = "completed", "Completed"
+        MISSED = "missed", "Missed"
+        FAILED = "failed", "Failed"
+        CANCELLED = "cancelled", "Cancelled"
+
+    alert_event = models.OneToOneField(
+        DemoAlertEvent, related_name="call_simulation", on_delete=models.CASCADE,
+    )
+    status = models.CharField(max_length=20, choices=Status.choices, default=Status.INITIATED)
+    voice_language = models.CharField(max_length=8, default="en-IN")
+    started_at = models.DateTimeField(auto_now_add=True)
+    connected_at = models.DateTimeField(null=True, blank=True)
+    completed_at = models.DateTimeField(null=True, blank=True)
+    duration_seconds = models.PositiveIntegerField(default=0)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        ordering = ("-started_at",)

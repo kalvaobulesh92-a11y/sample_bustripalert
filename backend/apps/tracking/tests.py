@@ -66,6 +66,40 @@ class GPSTrackingTests(APITestCase):
         self.assertEqual(response.status_code, 400)
         self.assertEqual(GPSUpdate.objects.count(), 0)
 
+    def test_operator_tracking_history_is_owner_scoped(self):
+        other = User.objects.create_user(
+            username="tracking_other",
+            email="tracking_other@example.com",
+            password="SafePass!234",
+            role=User.Role.OPERATOR,
+        )
+        other_bus = Bus.objects.create(
+            operator=other, registration_number="TS09TRACK02", capacity=1, seat_numbers=["A1"],
+        )
+        other_journey = Journey.objects.create(
+            bus=other_bus, route=self.route, departure_time=timezone.now() + timedelta(days=1),
+        )
+        GPSUpdate.objects.create(
+            journey=self.journey,
+            event_id=uuid.uuid4(),
+            latitude=Decimal("17.385000"),
+            longitude=Decimal("78.486700"),
+            recorded_at=timezone.now(),
+        )
+        GPSUpdate.objects.create(
+            journey=other_journey,
+            event_id=uuid.uuid4(),
+            latitude=Decimal("17.386000"),
+            longitude=Decimal("78.487700"),
+            recorded_at=timezone.now(),
+        )
+
+        self.client.force_authenticate(self.operator)
+        response = self.client.get("/api/v1/operator/tracking/")
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(len(response.data["results"]), 1)
+        self.assertEqual(response.data["results"][0]["journey"], self.journey.id)
+
 
 class JourneyProtectionTests(APITestCase):
     def setUp(self):

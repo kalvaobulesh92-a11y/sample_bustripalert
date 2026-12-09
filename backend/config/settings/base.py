@@ -42,6 +42,19 @@ def parse_bool(value, *, name, default):
 
 def database_settings_from_env(env, *, debug):
 
+    use_sqlite = parse_bool(
+        env.get("DJANGO_USE_SQLITE"),
+        name="DJANGO_USE_SQLITE",
+        default=False,
+    )
+
+    if use_sqlite:
+        environment = (env.get("DJANGO_ENV") or "development").strip().lower()
+        if environment != "development":
+            raise RuntimeError(
+                "DJANGO_USE_SQLITE can only be enabled in development."
+            )
+
     database_url = (env.get("DATABASE_URL") or "").strip()
 
     tidb_keys = (
@@ -56,6 +69,10 @@ def database_settings_from_env(env, *, debug):
         (env.get(key) or "").strip()
         for key in tidb_keys
     )
+
+    if use_sqlite:
+        database_url = ""
+        tidb_configured = False
 
     # Prevent conflicting database configurations
     if database_url and tidb_configured:
@@ -397,7 +414,7 @@ STATIC_ROOT = BASE_DIR / "staticfiles"
 
 STATICFILES_DIRS = [
     BASE_DIR / "static"
-]
+] if (BASE_DIR / "static").is_dir() else []
 
 STORAGES = {
 

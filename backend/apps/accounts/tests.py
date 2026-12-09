@@ -272,6 +272,22 @@ class EnvironmentBooleanTests(TestCase):
 
 
 class DatabaseEnvironmentTests(TestCase):
+    def test_explicit_development_override_uses_sqlite_over_tidb(self):
+        database = database_settings_from_env({
+            "DJANGO_ENV": "development",
+            "DJANGO_USE_SQLITE": "true",
+            "TIDB_HOST": "gateway.example",
+        }, debug=True)["default"]
+
+        self.assertEqual(database["ENGINE"], "django.db.backends.sqlite3")
+
+    def test_sqlite_override_is_rejected_outside_development(self):
+        with self.assertRaisesRegex(RuntimeError, "only be enabled in development"):
+            database_settings_from_env({
+                "DJANGO_ENV": "production",
+                "DJANGO_USE_SQLITE": "true",
+            }, debug=False)
+
     def test_tidb_environment_builds_tls_verified_mysql_configuration(self):
         with TemporaryDirectory() as directory:
             ca_path = Path(directory) / "tidb-ca.pem"

@@ -200,7 +200,7 @@ function App() {
             <Route path="/operator/journeys/new" element={<Protected user={user} requiredRole="operator"><OperatorJourneyCreatePage /></Protected>} />
             <Route path="/operator/journeys/:journeyId" element={<Protected user={user} requiredRole="operator"><OperatorJourneyDetailPage /></Protected>} />
             <Route path="/operator/journeys" element={<Protected user={user} requiredRole="operator"><OperatorDashboard /></Protected>} />
-            <Route path="/operator/tracking" element={<Protected user={user} requiredRole="operator"><UnavailablePage title="Operator GPS console unavailable" message="GPS ingestion is available to authorized operators through the backend API, but a tracking console is not implemented in this frontend." /></Protected>} />
+            <Route path="/operator/tracking" element={<Protected user={user} requiredRole="operator"><OperatorTrackingPage /></Protected>} />
             <Route path="/operator/bookings" element={<Protected user={user} requiredRole="operator"><OperatorBookingsPage /></Protected>} />
             <Route path="/operator/profile" element={<Protected user={user} requiredRole="operator"><ProfilePage onUpdate={finishLogin} /></Protected>} />
             <Route path="/admin" element={<Protected user={user} requiredRole="admin"><Navigate to="/admin/dashboard" replace /></Protected>} />
@@ -389,6 +389,8 @@ function DemoControlPage() {
   const [selectedBus, setSelectedBus] = useState("");
   const [journeys, setJourneys] = useState([]);
   const [selectedJourney, setSelectedJourney] = useState("");
+  const [boardingStopId, setBoardingStopId] = useState("");
+  const [passengerDestinationStopId, setPassengerDestinationStopId] = useState("");
   const [form, setForm] = useState({ name: "", notes: "" });
   const [loading, setLoading] = useState(true);
   const [busesLoading, setBusesLoading] = useState(true);
@@ -404,6 +406,8 @@ function DemoControlPage() {
   const [busRetry, setBusRetry] = useState(0);
   const [journeyRetry, setJourneyRetry] = useState(0);
   const [eligibility, setEligibility] = useState(null);
+  const [simulationIntervalMs, setSimulationIntervalMs] = useState(1000);
+  const [selectedScenarioId, setSelectedScenarioId] = useState(null);
 
   useEffect(() => {
     let active = true;
@@ -413,6 +417,20 @@ function DemoControlPage() {
       .finally(() => { if (active) setLoading(false); });
     return () => { active = false; };
   }, [refresh]);
+
+  useEffect(() => {
+    const isAdvancing = scenarios.some((scenario) => (
+      scenario.status === "running" && scenario.current_stop_index !== scenario.target_stop_index
+    ));
+    if (isAdvancing) return undefined;
+    let active = true;
+    const timer = window.setInterval(() => {
+      api.get("/internal/demo/scenarios/")
+        .then(({ data }) => { if (active) setScenarios(data.results || []); })
+        .catch((requestError) => { if (active) setError(getErrorMessage(requestError)); });
+    }, 5000);
+    return () => { active = false; window.clearInterval(timer); };
+  }, [scenarios]);
 
   useEffect(() => {
     let active = true;
@@ -486,9 +504,9 @@ function DemoControlPage() {
       } finally {
         advancing = false;
       }
-    }, 1000);
+    }, simulationIntervalMs);
     return () => { active = false; window.clearInterval(timer); };
-  }, [scenarios]);
+  }, [scenarios, simulationIntervalMs]);
 
   async function createScenario(event) {
     event.preventDefault();
@@ -496,13 +514,16 @@ function DemoControlPage() {
     setError("");
     setMessage("");
     try {
-      await api.post("/internal/demo/scenarios/", {
+      const { data } = await api.post("/internal/demo/scenarios/", {
         ...form,
         bus: Number(selectedBus),
         journey: Number(selectedJourney),
+        boarding_stop: Number(boardingStopId),
+        destination_stop: Number(passengerDestinationStopId),
       });
       setForm({ name: "", notes: "" });
       setMessage("Isolated demo booking created for the selected BusTripAlert journey.");
+      setSelectedScenarioId(data.id);
       setRefresh((value) => value + 1);
     } catch (requestError) {
       setError(getErrorMessage(requestError));
@@ -512,6 +533,11 @@ function DemoControlPage() {
   }
 
   async function controlScenario(id, action) {
+    if (["end", "cancel"].includes(action) && !window.confirm(
+      action === "cancel"
+        ? "Cancel this demo simulation? Its history will remain available."
+        : "End this demo simulation? Its history will remain available.",
+    )) return;
     setBusyScenario(id);
     setError("");
     setMessage("");
@@ -538,68 +564,143 @@ function DemoControlPage() {
     }
   }
 
+  function selectJourney(event) {
+    const journeyId = event.target.value;
+    const journey = journeys.find((item) => String(item.id) === journeyId);
+    const stops = journey?.route_details?.ordered_stops || [];
+    setSelectedJourney(journeyId);
+    setBoardingStopId(stops.length ? String(stops[0].stop.id) : "");
+    setPassengerDestinationStopId(stops.length ? String(stops[stops.length - 1].stop.id) : "");
+  }
+
   const chosenJourney = journeys.find((journey) => String(journey.id) === selectedJourney);
   const busResults = buses.results || [];
+  const activeScenario = scenarios.find((scenario) => scenario.id === selectedScenarioId) || null;
+  const eligibilityChecks = eligibility?.checks || [];
   return <section className="content">
-    <p className="eyebrow">PRIVATE SANDBOX</p>
-    <h1>Internal Demo Control</h1>
-    <p className="data-note">Production bus, journey, route, and stop records are read-only references. Demo bookings, simulated GPS, alerts, and responses are stored separately and are never sent through production tracking or notification services.</p>
+    <header className="demo-page-header">
+      <div>
+        <p className="eyebrow">PRIVATE SANDBOX</p>
+        <h1>Internal Demo Control</h1>
+        <p>Controlled simulation of journeys and passenger communications. No real calls, SMS or payments are used.</p>
+      </div>
+      <div className="sandbox-status"><span aria-hidden="true" /> Sandbox isolated</div>
+    </header>
     {error && <div className="alert error" role="alert">{error}</div>}
     {message && <div className="alert success" role="status">{message}</div>}
-    <form className="auth-card support-form demo-scenario-form" onSubmit={createScenario}>
-      <h2>Choose a BusTripAlert bus and journey</h2>
-      <label className="field"><span>Search bus number, registration or name</span><input value={busSearch} onChange={(event) => { setBusSearch(event.target.value); setBusPage(1); }} placeholder="Search registered bus number or bus name" /></label>
-      <label className="field"><span>Eligible bus</span><select required value={selectedBus} onChange={(event) => setSelectedBus(event.target.value)}>
-        <option value="">Select a verified, demo-enabled bus</option>
-        {busResults.map((bus) => <option key={bus.id} value={bus.id}>{bus.bus_number || bus.registration_number}{bus.bus_name ? ` — ${bus.bus_name}` : ""}</option>)}
-      </select></label>
-      <div className="booking-actions">
-        <button className="button button-outline" type="button" disabled={!buses.previous || busesLoading} onClick={() => setBusPage((page) => page - 1)}>Previous buses</button>
-        <button className="button button-outline" type="button" disabled={!buses.next || busesLoading} onClick={() => setBusPage((page) => page + 1)}>Next buses</button>
-        <button className="button button-outline" type="button" disabled={busesLoading || eligibilityLoading} onClick={() => setBusRetry((value) => value + 1)}>Retry bus check</button>
-        {busesLoading && <span role="status">Loading eligible buses…</span>}
-      </div>
-      {busError && <div className="alert error" role="alert">Could not load bus eligibility: {busError}</div>}
-      {!eligibilityLoading && eligibility?.demo_customer_warning && <p className="alert error" role="alert">{eligibility.demo_customer_warning}</p>}
-      {!busesLoading && !busResults.length && !busError && <div className="data-note" role="status">
-        <p>{busSearch && eligibility?.counts?.eligible_buses ? "No eligible buses match this search." : eligibility?.message || "No eligible buses are available."}</p>
-        {!busSearch && eligibility?.reasons?.length > 0 && <ul>{eligibility.reasons.map((reason) => <li key={reason}>{reason}</li>)}</ul>}
-        {!eligibilityLoading && !eligibility && <p>Eligibility details are unavailable. Use Retry bus check.</p>}
-      </div>}
-      {journeyError && <div className="alert error" role="alert">Could not load journeys: {journeyError} <button className="text-button" type="button" onClick={() => setJourneyRetry((value) => value + 1)}>Retry journeys</button></div>}
-      {selectedBus && <label className="field"><span>Journey for selected bus</span><select required value={selectedJourney} onChange={(event) => setSelectedJourney(event.target.value)} disabled={journeysLoading}>
-        <option value="">{journeysLoading ? "Loading journeys…" : "Select a verified journey"}</option>
-        {journeys.map((journey) => <option key={journey.id} value={journey.id}>{journey.route_details.source_name} → {journey.route_details.destination_name} — {new Date(journey.departure_time).toLocaleString()}</option>)}
-      </select></label>}
-      {selectedBus && !journeysLoading && !journeyError && !journeys.length && <p className="data-note" role="status">No eligible journeys are linked to this bus. Check journey status, departure time, demo eligibility, and verified route/stops in Django Admin.</p>}
-      {chosenJourney && <>
-        <div className="journey-card">
-          <span className="status-tag">VERIFIED ROUTE REFERENCE</span>
-          <h3>{chosenJourney.route_details.source_name} → {chosenJourney.route_details.destination_name}</h3>
-          <p className="muted">{chosenJourney.bus_number} · Journey #{chosenJourney.id} · {chosenJourney.route_details.name}</p>
-          <p className="data-note">Published journey schedule reference: {new Date(chosenJourney.departure_time).toLocaleString()}</p>
-          <p className="data-note">BusTripAlert seat capacity/layout reference: {chosenJourney.seat_capacity} seats ({chosenJourney.seat_numbers.join(", ")}). No RTC or production seat availability is claimed by this demo.</p>
-          <DemoRouteStops route={chosenJourney.route_details} />
-          <Suspense fallback={<p className="data-note" role="status">Preparing route map…</p>}>
-            <RouteMap route={chosenJourney.route_details} />
-          </Suspense>
+    <div className="demo-setup-grid">
+      <form className="demo-setup-card" onSubmit={createScenario}>
+        <div className="demo-card-heading"><div><p className="eyebrow">SCENARIO SETUP</p><h2>Configure isolated journey</h2></div></div>
+        <div className="demo-form-grid">
+          <label className="field field-full"><span>Search bus number, registration or name</span><input value={busSearch} onChange={(event) => { setBusSearch(event.target.value); setBusPage(1); }} placeholder="Search registered bus number or bus name" /></label>
+          <label className="field"><span>Eligible bus</span><select required value={selectedBus} onChange={(event) => setSelectedBus(event.target.value)}>
+            <option value="">Select a verified, demo-enabled bus</option>
+            {busResults.map((bus) => <option key={bus.id} value={bus.id}>{bus.bus_number || bus.registration_number}{bus.bus_name ? ` — ${bus.bus_name}` : ""}</option>)}
+          </select></label>
+          {selectedBus && <label className="field"><span>Journey for selected bus</span><select required value={selectedJourney} onChange={selectJourney} disabled={journeysLoading}>
+            <option value="">{journeysLoading ? "Loading journeys…" : "Select a verified journey"}</option>
+            {journeys.map((journey) => <option key={journey.id} value={journey.id}>{journey.route_details.source_name} → {journey.route_details.destination_name} — {new Date(journey.departure_time).toLocaleString()}</option>)}
+          </select></label>}
+          {journeyError && <div className="alert error field-full" role="alert">Could not load journeys: {journeyError} <button className="text-button" type="button" onClick={() => setJourneyRetry((value) => value + 1)}>Retry journeys</button></div>}
+          {selectedBus && chosenJourney && <>
+            <label className="field"><span>Passenger boarding point</span><select required value={boardingStopId} onChange={(event) => setBoardingStopId(event.target.value)}>
+              <option value="">Select a route stop</option>
+              {(chosenJourney.route_details.ordered_stops || []).map((item) => <option key={item.stop.id} value={item.stop.id}>{item.stop.name}</option>)}
+            </select></label>
+            <label className="field"><span>Passenger destination</span><select required value={passengerDestinationStopId} onChange={(event) => setPassengerDestinationStopId(event.target.value)}>
+              <option value="">Select a later route stop</option>
+              {(chosenJourney.route_details.ordered_stops || []).map((item) => <option key={item.stop.id} value={item.stop.id}>{item.stop.name}</option>)}
+            </select></label>
+          </>}
+          <label className="field"><span>Simulation movement speed</span><select value={simulationIntervalMs} onChange={(event) => setSimulationIntervalMs(Number(event.target.value))}>
+            <option value="2000">0.5× — slower</option>
+            <option value="1000">1× — normal</option>
+            <option value="500">2× — faster</option>
+          </select></label>
+          <label className="field"><span>Scenario name</span><input required maxLength="120" value={form.name} onChange={(event) => setForm({ ...form, name: event.target.value })} /></label>
+          <label className="field field-full"><span>Demo notes</span><textarea rows="3" maxLength="2000" value={form.notes} onChange={(event) => setForm({ ...form, notes: event.target.value })} /></label>
         </div>
-      </>}
-      <h2>Create an isolated demo booking</h2>
-      <label className="field"><span>Scenario name</span><input required maxLength="120" value={form.name} onChange={(event) => setForm({ ...form, name: event.target.value })} /></label>
-      <label className="field"><span>Demo notes</span><textarea rows="3" maxLength="2000" value={form.notes} onChange={(event) => setForm({ ...form, notes: event.target.value })} /></label>
-      <p className="data-note">The designated demo customer receives a separate demo booking. No production customer booking is selected or modified.</p>
-      <button className="button button-primary" disabled={saving || !selectedBus || !selectedJourney || eligibility?.demo_customer_ready === false}>{saving ? "Saving…" : "Create isolated demo booking"}</button>
-    </form>
+        <div className="demo-pagination">
+          <button className="button button-outline" type="button" disabled={!buses.previous || busesLoading} onClick={() => setBusPage((page) => page - 1)}>Previous buses</button>
+          <button className="button button-outline" type="button" disabled={!buses.next || busesLoading} onClick={() => setBusPage((page) => page + 1)}>Next buses</button>
+          <button className="button button-outline" type="button" disabled={busesLoading || eligibilityLoading} onClick={() => setBusRetry((value) => value + 1)}>Retry bus check</button>
+          {busesLoading && <span role="status">Loading eligible buses…</span>}
+        </div>
+        {busError && <div className="alert error" role="alert">Could not load bus eligibility: {busError}</div>}
+        {!busesLoading && !busResults.length && !busError && <div className="data-note" role="status">
+          <p>{busSearch && eligibility?.counts?.eligible_buses ? "No eligible buses match this search." : eligibility?.message || "No eligible buses are available."}</p>
+          {!busSearch && eligibility?.reasons?.length > 0 && <ul>{eligibility.reasons.map((reason) => <li key={reason}>{reason}</li>)}</ul>}
+        </div>}
+        {selectedBus && !journeysLoading && !journeyError && !journeys.length && <p className="data-note" role="status">No eligible journeys are linked to this bus. Check journey status, departure time, demo eligibility, and verified route/stops.</p>}
+        {chosenJourney && <div className="demo-selected-route"><span className="status-tag">VERIFIED ROUTE REFERENCE</span><strong>{chosenJourney.route_details.source_name} → {chosenJourney.route_details.destination_name}</strong><span>Journey #{chosenJourney.id} · {chosenJourney.bus_number} · {new Date(chosenJourney.departure_time).toLocaleString()}</span></div>}
+        <p className="data-note">Demo bookings, simulated GPS, alerts, and responses are stored separately and are never sent through production tracking or notification services.</p>
+        <button className="button button-primary demo-create-button" disabled={saving || !selectedBus || !selectedJourney || !boardingStopId || !passengerDestinationStopId || eligibility?.demo_customer_ready === false}>{saving ? "Saving…" : "Create isolated demo booking"}</button>
+      </form>
+      <aside className="demo-readiness-card" aria-label="Eligibility and readiness">
+        <div className="demo-card-heading"><div><p className="eyebrow">READINESS</p><h2>Eligibility checks</h2></div><span className={`readiness-badge ${eligibilityLoading ? "" : eligibility?.demo_customer_ready && (eligibility?.counts?.eligible_buses || 0) > 0 ? "ready" : "blocked"}`}>{eligibilityLoading ? "Checking" : eligibility?.demo_customer_ready && (eligibility?.counts?.eligible_buses || 0) > 0 ? "Ready" : "Action required"}</span></div>
+        {eligibilityLoading ? <p role="status" className="data-note">Checking eligibility…</p>
+          : eligibilityChecks.length ? <ul className="eligibility-list">{eligibilityChecks.map((check) => <li key={check.name} className={check.passed ? "passed" : "failed"}><span className="check-symbol" aria-hidden="true">{check.passed ? "✓" : "!"}</span><div><strong>{check.name}</strong><p>{check.passed ? check.detail : check.action}</p></div></li>)}</ul>
+            : eligibility?.demo_customer_warning ? <p className="alert error" role="alert">{eligibility.demo_customer_warning}</p>
+              : <p className="data-note">Eligibility details are unavailable. Use Retry bus check.</p>}
+      </aside>
+    </div>
+
+    {activeScenario?.journey_details && <section className="demo-workspace" aria-labelledby="demo-workspace-title">
+      <div className="demo-workspace-heading"><div><p className="eyebrow">LIVE SANDBOX</p><h2 id="demo-workspace-title">Journey simulation workspace</h2></div><span className={`status-tag ${activeScenario.status}`}>{activeScenario.status}</span></div>
+      <div className="demo-overview">
+        <div><span>Bus</span><strong>{activeScenario.bus_number}</strong></div>
+        <div><span>Journey</span><strong>#{activeScenario.journey_id} · {activeScenario.source_label} → {activeScenario.destination_label}</strong></div>
+        <div><span>Customer</span><strong>{activeScenario.passenger_username}</strong></div>
+        <div><span>Stops</span><strong>{activeScenario.boarding_stop_name} → {activeScenario.destination_stop_name}</strong></div>
+      </div>
+      <div className="demo-workspace-grid">
+        <article className="demo-map-card">
+          <div className="demo-card-heading"><div><p className="eyebrow">LIVE ROUTE</p><h3>Simulated journey map</h3></div><span className="provider-label">SIMULATED GPS</span></div>
+          <Suspense fallback={<p className="data-note" role="status">Preparing map…</p>}>
+            <RouteMap
+              route={activeScenario.route_details}
+              vehiclePosition={activeScenario.current_latitude && activeScenario.current_longitude ? [Number(activeScenario.current_latitude), Number(activeScenario.current_longitude)] : null}
+              routeProgressPercent={activeScenario.route_progress_percent}
+              boardingStopId={activeScenario.boarding_stop_id}
+              destinationStopId={activeScenario.destination_stop_id}
+              currentStopIndex={activeScenario.started_at ? activeScenario.current_stop_index : null}
+              targetStopIndex={activeScenario.started_at ? activeScenario.target_stop_index : null}
+            />
+          </Suspense>
+          <div className="demo-progress-meta"><span>Current: <strong>{activeScenario.current_stop_name || "Not started"}</strong></span><span>Next: <strong>{activeScenario.target_stop_name || "Not selected"}</strong></span><span>Progress: <strong>{activeScenario.route_progress_percent == null ? "Not started" : `${activeScenario.route_progress_percent}%`}</strong></span><span>Speed: <strong>{simulationIntervalMs === 500 ? "2×" : simulationIntervalMs === 2000 ? "0.5×" : "1×"}</strong></span></div>
+          {activeScenario.last_gps_at && <p className="map-simulated-position">SIMULATED position · {activeScenario.current_latitude}, {activeScenario.current_longitude}</p>}
+        </article>
+        <aside className="demo-control-column">
+          <article className="demo-control-card">
+            <p className="eyebrow">MOVEMENT CONTROLS</p><h3>Session control</h3>
+            <div className="demo-control-buttons">
+              {activeScenario.status === "ready" && <button className="button button-primary" disabled={busyScenario === activeScenario.id} onClick={() => controlScenario(activeScenario.id, "start")}>START BUS</button>}
+              {["running", "paused"].includes(activeScenario.status) && <><button className="button button-outline" disabled={busyScenario === activeScenario.id || activeScenario.current_stop_index !== activeScenario.target_stop_index} onClick={() => controlScenario(activeScenario.id, "previous_stop")}>PREVIOUS STOP</button><button className="button button-outline" disabled={busyScenario === activeScenario.id || activeScenario.current_stop_index !== activeScenario.target_stop_index} onClick={() => controlScenario(activeScenario.id, "next_stop")}>NEXT STOP</button></>}
+              {activeScenario.status === "running" && <button className="button button-outline" disabled={busyScenario === activeScenario.id} onClick={() => controlScenario(activeScenario.id, "pause")}>PAUSE</button>}
+              {activeScenario.status === "paused" && <button className="button button-primary" disabled={busyScenario === activeScenario.id} onClick={() => controlScenario(activeScenario.id, "resume")}>RESUME</button>}
+              {!["completed", "cancelled", "failed"].includes(activeScenario.status) && <><button className="button button-outline" disabled={busyScenario === activeScenario.id} onClick={() => controlScenario(activeScenario.id, "end")}>END DEMO</button><button className="button button-outline" disabled={busyScenario === activeScenario.id} onClick={() => controlScenario(activeScenario.id, "cancel")}>Cancel</button></>}
+            </div>
+          </article>
+          <article className="demo-control-card demo-communications">
+            <p className="eyebrow">PASSENGER PROTECTION</p><h3>Simulated communications</h3>
+            <DemoCommunicationHistory events={activeScenario.alert_events} responses={activeScenario.passenger_responses} supportRequest={activeScenario.support_request} lifecycleEvents={[]} />
+          </article>
+        </aside>
+      </div>
+      <div className="demo-timeline"><h3>Event timeline</h3><DemoCommunicationHistory events={[]} responses={[]} lifecycleEvents={activeScenario.lifecycle_events} /></div>
+    </section>}
+
     <div className="section-heading"><div><p className="eyebrow">SANDBOX DATA</p><h2>Demo sessions</h2></div></div>
     {loading ? <div className="journey-card skeleton" role="status">Loading demo scenarios…</div> : scenarios.length
-      ? <div className="journey-list">{scenarios.map((scenario) => <article className="journey-card" key={scenario.id}>
-        <div className="journey-card-top"><span className="status-tag">{scenario.data_classification}</span><button className="text-button" aria-label={`Delete ${scenario.name}`} onClick={() => deleteScenario(scenario.id)}>Delete</button></div>
+      ? <div className="journey-list">{scenarios.map((scenario) => <article className={`journey-card demo-session-row ${selectedScenarioId === scenario.id ? "selected" : ""}`} key={scenario.id}>
+        <div className="journey-card-top"><span className="status-tag">{scenario.data_classification}</span><div className="demo-session-actions"><button className="text-button" type="button" onClick={() => setSelectedScenarioId(scenario.id)}>Open workspace</button><button className="text-button" aria-label={`Delete ${scenario.name}`} onClick={() => deleteScenario(scenario.id)}>Delete</button></div></div>
         <h3>{scenario.name}</h3>
         {scenario.journey_details ? <>
           <p>{scenario.bus_number} · Journey #{scenario.journey_id} · {scenario.source_label} → {scenario.destination_label}</p>
-          <p className="muted">Demo booking #{scenario.demo_booking_id} · passenger #{scenario.passenger_id}</p>
+          <p>Passenger stops: {scenario.boarding_stop_name || scenario.source_label} → {scenario.destination_stop_name || scenario.destination_label}</p>
+          <p className="muted">Demo booking #{scenario.demo_booking_id} · designated customer {scenario.passenger_username || `#${scenario.passenger_id}`}</p>
           <p className="muted">Status: {scenario.status} · Current stop: {scenario.current_stop_name || "Not started"} · Target: {scenario.target_stop_name || "—"}</p>
+          <p className="data-note">Route progress: {scenario.last_gps_at ? `${scenario.route_progress_percent ?? "Unavailable"}${scenario.route_progress_percent == null ? "" : "%"}` : "Not started"}</p>
           {scenario.last_gps_at && <p className="data-note">SIMULATED position · {scenario.current_latitude}, {scenario.current_longitude} · {new Date(scenario.last_gps_at).toLocaleString()}</p>}
           <DemoRouteStops route={scenario.route_details} currentStopIndex={scenario.current_stop_index} targetStopIndex={scenario.target_stop_index} hasStarted={Boolean(scenario.started_at)} />
           <div className="booking-actions">
@@ -614,11 +715,28 @@ function DemoControlPage() {
               <button className="button button-outline" disabled={busyScenario === scenario.id || scenario.current_stop_index !== scenario.target_stop_index} onClick={() => controlScenario(scenario.id, "previous_stop")}>Previous stop</button>
               <button className="button button-outline" disabled={busyScenario === scenario.id || scenario.current_stop_index !== scenario.target_stop_index} onClick={() => controlScenario(scenario.id, "next_stop")}>Next stop</button>
             </>}
-            {!["ready", "completed"].includes(scenario.status) && <button className="button button-outline" disabled={busyScenario === scenario.id} onClick={() => controlScenario(scenario.id, "end")}>End simulation</button>}
+            {!["completed", "cancelled", "failed"].includes(scenario.status) && <>
+              <button className="button button-outline" disabled={busyScenario === scenario.id} onClick={() => controlScenario(scenario.id, "end")}>End simulation</button>
+              <button className="button button-outline" disabled={busyScenario === scenario.id} onClick={() => controlScenario(scenario.id, "cancel")}>Cancel simulation</button>
+            </>}
           </div>
           <Suspense fallback={<p className="data-note" role="status">Preparing map…</p>}>
-            <RouteMap route={scenario.route_details} vehiclePosition={scenario.current_latitude && scenario.current_longitude ? [Number(scenario.current_latitude), Number(scenario.current_longitude)] : null} />
+            <RouteMap
+              route={scenario.route_details}
+              vehiclePosition={scenario.current_latitude && scenario.current_longitude ? [Number(scenario.current_latitude), Number(scenario.current_longitude)] : null}
+              routeProgressPercent={scenario.route_progress_percent}
+              boardingStopId={scenario.boarding_stop_id}
+              destinationStopId={scenario.destination_stop_id}
+              currentStopIndex={scenario.started_at ? scenario.current_stop_index : null}
+              targetStopIndex={scenario.started_at ? scenario.target_stop_index : null}
+            />
           </Suspense>
+          <DemoCommunicationHistory
+            events={scenario.alert_events}
+            responses={scenario.passenger_responses}
+            supportRequest={scenario.support_request}
+            lifecycleEvents={scenario.lifecycle_events}
+          />
         </> : <>
           <p>{scenario.source_label} → {scenario.destination_label}</p>
           <p className="data-note">Legacy illustrative scenario. It is not linked to a real bus or journey.</p>
@@ -626,6 +744,117 @@ function DemoControlPage() {
         {scenario.notes && <p className="muted">{scenario.notes}</p>}
       </article>)}</div>
       : <div className="empty-state"><h3>No demo sessions yet</h3><p>Select an explicitly demo-enabled bus and journey to create the first isolated demo booking.</p></div>}
+  </section>;
+}
+
+function speakDemoCall(content, language = "en-IN", onEnd, onError) {
+  if (typeof window === "undefined") return false;
+  if (!("speechSynthesis" in window) || !window.SpeechSynthesisUtterance) return;
+  window.speechSynthesis.cancel();
+  const utterance = new window.SpeechSynthesisUtterance(content);
+  utterance.lang = language;
+  utterance.onend = onEnd;
+  utterance.onerror = onError;
+  window.speechSynthesis.speak(utterance);
+  return true;
+}
+
+function DemoCommunicationHistory({
+  events = [],
+  responses = [],
+  supportRequest = null,
+  lifecycleEvents = [],
+  customerBookingId = null,
+  onRefresh = () => {},
+}) {
+  const [callBusy, setCallBusy] = useState(null);
+  const [callError, setCallError] = useState("");
+  const speechAvailable = typeof window !== "undefined"
+    && "speechSynthesis" in window
+    && Boolean(window.SpeechSynthesisUtterance);
+  if (!events.length && !responses.length && !supportRequest && !lifecycleEvents.length) return null;
+
+  async function updateCall(event, action) {
+    if (!customerBookingId || !event.call) return;
+    const url = `/customer/demo/bookings/${customerBookingId}/calls/${event.call.id}/`;
+    setCallBusy(event.call.id);
+    setCallError("");
+    try {
+      const { data } = await api.post(url, { action });
+      onRefresh();
+      if (action === "play_message") {
+        const complete = async () => {
+          try {
+            await api.post(url, { action: "complete" });
+            onRefresh();
+          } catch (requestError) {
+            setCallError(getErrorMessage(requestError));
+          }
+        };
+        const played = speakDemoCall(
+          event.content,
+          data.voice_language,
+          complete,
+          () => updateCall(event, "fail"),
+        );
+        if (!played) setCallError("Browser voice playback is unavailable. Use the completion button when ready.");
+      } else if (action === "fail") {
+        setCallError("Browser voice playback failed; the simulated call was marked failed.");
+      }
+    } catch (requestError) {
+      setCallError(getErrorMessage(requestError));
+    } finally {
+      setCallBusy(null);
+    }
+  }
+
+  const timeline = [
+    ...events.map((event) => ({ ...event, itemType: "communication" })),
+    ...responses.map((response) => ({ ...response, itemType: "response" })),
+  ].sort((first, second) => new Date(first.created_at) - new Date(second.created_at));
+  return <section className="data-note" aria-label="Demo communication and response history">
+    <h4>Simulated calls, SMS, and passenger responses</h4>
+    {callError && <p className="alert error" role="alert">{callError}</p>}
+    {timeline.map((item) => item.itemType === "response"
+      ? <article key={`response-${item.id}`}>
+        <strong>Passenger response: {item.action.replaceAll("_", " ")}</strong>
+        <p>{new Date(item.created_at).toLocaleString()}</p>
+      </article>
+      : <article className={item.channel === "voice" && customerBookingId ? "demo-call-card" : undefined} key={`event-${item.id}`}>
+        <strong>{item.channel === "voice"
+          ? `SIMULATED ${customerBookingId ? "INCOMING" : "OUTGOING"} CALL · ${(item.call?.status || item.status).replaceAll("_", " ").toUpperCase()}`
+          : `SIMULATED SMS · ${item.status.replaceAll("_", " ").toUpperCase()}`}</strong>
+        <p>{item.stage} · {new Date(item.created_at).toLocaleString()}</p>
+        <p>{item.content}</p>
+        {item.channel === "voice" && item.call && customerBookingId && <>
+          <p>Voice language: {item.call.voice_language} · Status: {item.call.status.replaceAll("_", " ")}</p>
+          {item.call.status === "ringing" && <>
+            <button className="button button-primary small" type="button" disabled={callBusy === item.call.id} onClick={() => updateCall(item, "answer")}>Answer simulated call</button>
+            <button className="button button-outline small" type="button" disabled={callBusy === item.call.id} onClick={() => updateCall(item, "miss")}>Miss call</button>
+          </>}
+          {item.call.status === "connected" && <button className="button button-primary small" type="button" disabled={callBusy === item.call.id} onClick={() => updateCall(item, "play_message")}>Play voice message</button>}
+          {item.call.status === "message_playing" && <>
+            <p role="status">{speechAvailable ? "Simulated voice message is playing in this browser." : "The simulated call message is ready; browser speech playback is unavailable."}</p>
+            {(!speechAvailable || callError) && <button className="button button-outline small" type="button" disabled={callBusy === item.call.id} onClick={() => updateCall(item, "complete")}>Mark call complete</button>}
+          </>}
+        </>}
+        {item.channel === "voice" && !customerBookingId && item.status !== "cancelled" && speechAvailable && <button className="text-button" type="button" onClick={() => speakDemoCall(item.content, item.call?.voice_language)}>Play simulated call audio</button>}
+      </article>)}
+    {supportRequest && <article className="demo-support-request">
+      <strong>SIMULATED SUPPORT REQUEST · {supportRequest.status.replaceAll("_", " ").toUpperCase()}</strong>
+      <p>{supportRequest.description}</p>
+      <p>Recorded {new Date(supportRequest.created_at).toLocaleString()}. No production support ticket was created.</p>
+    </article>}
+    {lifecycleEvents.length > 0 && <section aria-label="Demo session lifecycle history">
+      <h4>Demo session lifecycle</h4>
+      <ol className="demo-lifecycle-history">
+        {lifecycleEvents.map((event) => <li key={event.id}>
+          <strong>{event.event_type.replaceAll("_", " ")}</strong>
+          <span>{event.description} · {event.status}</span>
+          <time dateTime={event.created_at}>{new Date(event.created_at).toLocaleString()}</time>
+        </li>)}
+      </ol>
+    </section>}
   </section>;
 }
 
@@ -726,6 +955,101 @@ function JourneyDashboard({ user, searchOnly = false }) {
       <p className="data-note">All schedules, route details, seat availability and live tracking are provided by the backend and are not assumed when unavailable.</p>
     </section>
   );
+}
+
+function OperatorTrackingPage() {
+  const [journeys, setJourneys] = useState([]);
+  const [updates, setUpdates] = useState([]);
+  const [selectedJourney, setSelectedJourney] = useState("");
+  const [coordinates, setCoordinates] = useState({ latitude: "", longitude: "" });
+  const [loading, setLoading] = useState(true);
+  const [saving, setSaving] = useState(false);
+  const [error, setError] = useState("");
+  const [message, setMessage] = useState("");
+
+  useEffect(() => {
+    let active = true;
+    setLoading(true);
+    Promise.all([
+      api.get("/operator/journeys/"),
+      api.get("/operator/tracking/", selectedJourney ? { params: { journey: selectedJourney } } : undefined),
+    ])
+      .then(([journeyResponse, updateResponse]) => {
+        if (!active) return;
+        const ownedJourneys = (journeyResponse.data.results || []).filter((journey) => journey.journey_source === "private");
+        setJourneys(ownedJourneys);
+        setUpdates(updateResponse.data.results || []);
+      })
+      .catch((requestError) => { if (active) setError(getErrorMessage(requestError)); })
+      .finally(() => { if (active) setLoading(false); });
+    return () => { active = false; };
+  }, [selectedJourney]);
+
+  async function submitGps(event) {
+    event.preventDefault();
+    setSaving(true);
+    setError("");
+    setMessage("");
+    try {
+      await api.post("/tracking/updates/", {
+        journey: Number(selectedJourney),
+        event_id: typeof crypto.randomUUID === "function"
+          ? crypto.randomUUID()
+          : `${Date.now()}-${Math.random().toString(16).slice(2)}`,
+        latitude: Number(coordinates.latitude),
+        longitude: Number(coordinates.longitude),
+        recorded_at: new Date().toISOString(),
+      });
+      setMessage("Operator-reported GPS update recorded. The update is fresh only for the recorded timestamp.");
+      setCoordinates({ latitude: "", longitude: "" });
+      const { data } = await api.get("/operator/tracking/", { params: { journey: selectedJourney } });
+      setUpdates(data.results || []);
+    } catch (requestError) {
+      setError(getErrorMessage(requestError));
+    } finally {
+      setSaving(false);
+    }
+  }
+
+  const selected = journeys.find((journey) => String(journey.id) === String(selectedJourney));
+  const latest = updates[0];
+
+  return <section className="content">
+    <p className="eyebrow">OPERATOR WORKSPACE</p>
+    <h1>Journey tracking</h1>
+    <p className="muted">Submit operator-reported production GPS updates only for your own private journeys. RTC-linked journeys require a separately authorized GPS/feed integration.</p>
+    {error && <div className="alert error" role="alert">{error}</div>}
+    {message && <div className="alert success" role="status">{message}</div>}
+    {loading ? <div className="journey-card skeleton" role="status">Loading owned journeys…</div> : <>
+      <form className="auth-card support-form" onSubmit={submitGps}>
+        <label className="field"><span>Owned journey</span>
+          <select required value={selectedJourney} onChange={(event) => setSelectedJourney(event.target.value)}>
+            <option value="">Select a private journey</option>
+            {journeys.map((journey) => <option key={journey.id} value={journey.id}>
+              {journey.source_name} → {journey.destination_name} · {new Date(journey.departure_time).toLocaleString()}
+            </option>)}
+          </select>
+        </label>
+        <div className="operator-grid">
+          <label className="field"><span>Latitude</span><input required type="number" min="-90" max="90" step="0.000001" value={coordinates.latitude} onChange={(event) => setCoordinates({ ...coordinates, latitude: event.target.value })} /></label>
+          <label className="field"><span>Longitude</span><input required type="number" min="-180" max="180" step="0.000001" value={coordinates.longitude} onChange={(event) => setCoordinates({ ...coordinates, longitude: event.target.value })} /></label>
+        </div>
+        <button className="button button-primary" disabled={saving || !selectedJourney}>{saving ? "Saving…" : "Record authorized GPS update"}</button>
+      </form>
+      {selected && latest && <article className="journey-card">
+        <span className="status-tag">OPERATOR-REPORTED · NOT PROVIDER-VERIFIED</span>
+        <h2>{selected.source_name} → {selected.destination_name}</h2>
+        <p>Latest position: {latest.latitude}, {latest.longitude}</p>
+        <p className="muted">Recorded at {new Date(latest.recorded_at).toLocaleString()}</p>
+      </article>}
+      {selected && !latest && <div className="empty-state"><h3>No GPS history for this journey</h3><p>BusTripAlert has not received an operator-reported update for the selected journey.</p></div>}
+      {updates.length > 0 && <div className="section-heading"><div><p className="eyebrow">HISTORY</p><h2>Recent GPS updates</h2></div></div>}
+      {updates.length > 0 && <div className="journey-list">{updates.map((update) => <article className="journey-card" key={update.event_id}>
+        <strong>{update.latitude}, {update.longitude}</strong>
+        <p className="muted">Recorded {new Date(update.recorded_at).toLocaleString()}</p>
+      </article>)}</div>}
+    </>}
+  </section>;
 }
 
 function AlertHistory() {
@@ -1852,11 +2176,21 @@ function CustomerDemoTrips({ compact = false }) {
         return <article className="journey-card" key={booking.id}>
           <div className="journey-card-top"><span className="status-tag">SIMULATED</span><span className="provider-label">Demo booking #{booking.id}</span></div>
           <h3 className="booking-title">{scenario.source_label} → {scenario.destination_label}</h3>
+          <p>Passenger boarding: {booking.boarding_stop_name} · Passenger destination: {booking.destination_stop_name}</p>
           <p className="muted">{scenario.bus_number} · Journey #{scenario.journey_id} · Demo session {scenario.id} · seat {booking.seat_number} · {scenario.status}</p>
           <p className="data-note">Position: {position ? `${position[0]}, ${position[1]}` : "Not started"} · Last simulated update: {booking.latest_gps ? new Date(booking.latest_gps.recorded_at).toLocaleString() : "Unavailable"}</p>
+          <p className="data-note">Route progress: {scenario.last_gps_at ? `${scenario.route_progress_percent ?? "Unavailable"}${scenario.route_progress_percent == null ? "" : "%"}` : "Not started"}</p>
           <DemoRouteStops route={scenario.route_details} currentStopIndex={scenario.current_stop_index} targetStopIndex={scenario.target_stop_index} hasStarted={Boolean(scenario.started_at)} />
           {scenario.route_details && <Suspense fallback={<p className="data-note" role="status">Preparing map…</p>}>
-            <RouteMap route={scenario.route_details} vehiclePosition={position} />
+            <RouteMap
+              route={scenario.route_details}
+              vehiclePosition={position}
+              routeProgressPercent={scenario.route_progress_percent}
+              boardingStopId={booking.boarding_stop_id}
+              destinationStopId={booking.destination_stop_id}
+              currentStopIndex={scenario.started_at ? scenario.current_stop_index : null}
+              targetStopIndex={scenario.started_at ? scenario.target_stop_index : null}
+            />
           </Suspense>}
           {booking.responses_allowed ? <div className="booking-actions">
             <button type="button" className="button button-outline" disabled={busyBooking === booking.id} onClick={() => respond(booking.id, "on_bus")}>I am on the demo bus</button>
@@ -1867,7 +2201,14 @@ function CustomerDemoTrips({ compact = false }) {
             <button type="button" className="button button-outline" disabled={busyBooking === booking.id} onClick={() => respond(booking.id, "arrived")}>I arrived</button>
             <button type="button" className="button button-outline" disabled={busyBooking === booking.id} onClick={() => respond(booking.id, "human_support")}>Request demo support</button>
           </div> : <p className="data-note">This demo session has ended; passenger responses are closed.</p>}
-          {booking.alert_events.length > 0 && <div className="data-note"><strong>Demo-only alerts</strong>{booking.alert_events.slice(-3).map((alert) => <p key={alert.id}>{alert.stage}: {alert.content}</p>)}</div>}
+          <DemoCommunicationHistory
+            events={booking.alert_events}
+            responses={booking.passenger_responses}
+            supportRequest={booking.support_request}
+            lifecycleEvents={scenario.lifecycle_events}
+            customerBookingId={booking.responses_allowed ? booking.id : null}
+            onRefresh={() => setRefresh((value) => value + 1)}
+          />
         </article>;
       })}</div>
       : <div className="empty-state"><p>No demo journey has been linked to this customer account.</p></div>}

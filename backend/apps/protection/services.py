@@ -5,7 +5,13 @@ from django.db import transaction
 from django.utils import timezone
 
 from apps.bookings.models import Booking
-from apps.internal_demo.models import DemoAlertEvent, DemoBooking, DemoGPSUpdate
+from apps.internal_demo.models import (
+    DemoAlertEvent,
+    DemoBooking,
+    DemoCallSimulation,
+    DemoGPSUpdate,
+    DemoSessionEvent,
+)
 from apps.tracking.models import GPSUpdate
 from .models import AlertEvent
 
@@ -35,16 +41,106 @@ def _record_simulated_events(
     )
     for channel, enabled in channels:
         if enabled:
-            event_model.objects.get_or_create(
+            status = event_model.Status.SIMULATED
+            if event_model is DemoAlertEvent and channel == AlertEvent.Channel.SMS:
+                status = DemoAlertEvent.Status.DELIVERED_SIMULATED
+            event, created = event_model.objects.get_or_create(
                 **{booking_field: booking},
                 stage=stage,
                 channel=channel,
                 defaults={
-                    "status": event_model.Status.SIMULATED,
+                    "status": status,
                     "content": content,
                     "processed_at": created_at,
                 },
             )
+            if event_model is not DemoAlertEvent:
+                continue
+
+            if stage.startswith("boarding:"):
+                alert_type = DemoSessionEvent.Type.BOARDING_ALERT
+            else:
+                alert_type = DemoSessionEvent.Type.DESTINATION_ALERT
+            if created:
+                DemoSessionEvent.objects.get_or_create(
+                    idempotency_key=f"alert:{event.pk}:triggered",
+                    defaults={
+                        "scenario": booking.scenario,
+                        "demo_booking": booking,
+                        "event_type": alert_type,
+                        "description": f"Simulated {stage.split(':', 1)[0]} alert triggered.",
+                        "status": DemoSessionEvent.Status.SIMULATED,
+                        "metadata": {
+                            "alert_event_id": event.pk,
+                            "stage": stage,
+                            "channel": channel,
+                        },
+                    },
+                )
+            if channel == AlertEvent.Channel.VOICE:
+                call, call_created = DemoCallSimulation.objects.get_or_create(
+                    alert_event=event,
+                    defaults={
+                        "status": DemoCallSimulation.Status.RINGING,
+                        "voice_language": customer.preferred_voice_language,
+                    },
+                )
+                if call_created:
+                    for event_type, suffix, description in (
+                        (
+                            DemoSessionEvent.Type.CALL_INITIATED,
+                            "initiated",
+                            "Simulated outbound call initiated.",
+                        ),
+                        (
+                            DemoSessionEvent.Type.CALL_RINGING,
+                            "ringing",
+                            "Simulated call is ringing for the demo customer.",
+                        ),
+                    ):
+                        DemoSessionEvent.objects.get_or_create(
+                            idempotency_key=f"call:{call.pk}:{suffix}",
+                            defaults={
+                                "scenario": booking.scenario,
+                                "demo_booking": booking,
+                                "event_type": event_type,
+                                "description": description,
+                                "status": DemoSessionEvent.Status.SIMULATED,
+                                "metadata": {
+                                    "call_id": call.pk,
+                                    "alert_event_id": event.pk,
+                                    "voice_language": call.voice_language,
+                                },
+                            },
+                        )
+            elif created:
+                for event_type, suffix, description in (
+                    (
+                        DemoSessionEvent.Type.SMS_CREATED,
+                        "created",
+                        "Simulated SMS created.",
+                    ),
+                    (
+                        DemoSessionEvent.Type.SMS_DELIVERED,
+                        "delivered",
+                        "SMS marked delivered in the demo; no message was sent.",
+                    ),
+                ):
+                    DemoSessionEvent.objects.get_or_create(
+                        idempotency_key=f"sms:{event.pk}:{suffix}",
+                        defaults={
+                            "scenario": booking.scenario,
+                            "demo_booking": booking,
+                            "event_type": event_type,
+                            "description": description,
+                            "status": DemoSessionEvent.Status.SIMULATED,
+                            "metadata": {
+                                "alert_event_id": event.pk,
+                                "stage": stage,
+                                "channel": channel,
+                            },
+                        },
+                    )
 
 
 def _process_gps_update(update, *, demo=False):
@@ -96,7 +192,8 @@ def _process_gps_update(update, *, demo=False):
         ],
         key=lambda item: item[2],
     )
-    if nearest_distance > STOP_RADIUS_METERS:
+    near_stop = nearest_distance <= STOP_RADIUS_METERS
+    if not near_stop and not demo:
         return
     booking_ids = booking_model.objects.filter(
         **booking_filter,
@@ -125,7 +222,7 @@ def _process_gps_update(update, *, demo=False):
             if destination_index <= boarding_index:
                 continue
             previous_index = booking.last_processed_stop_index
-            if not booking.boarding_alerts_stopped and (
+            if near_stop and not booking.boarding_alerts_stopped and (
                 previous_index is None or nearest_index >= previous_index
             ):
                 for offset in range(-4, 5):
