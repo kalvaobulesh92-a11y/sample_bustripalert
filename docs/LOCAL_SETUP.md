@@ -24,10 +24,10 @@ Django reads the repository-root `.env` and `backend/.env` regardless of the cur
 
 SQLite is used without database URL or TiDB settings. Set `DATABASE_URL` for PostgreSQL, or configure the TiDB variables documented in [DATABASE_SETUP.md](DATABASE_SETUP.md). These options are mutually exclusive. Do not copy production data into a demo environment.
 
-The initial panel users are not public registrations. The backend defaults `PUBLIC_REGISTRATION_ENABLED` to false; if future customer self-registration is approved, enable it explicitly and set `VITE_PUBLIC_REGISTRATION_ENABLED=true` for the frontend. The registration API continues to assign only the customer role.
+Customer self-registration is enabled in local development. The public registration endpoint only creates customer accounts; operator, admin, and demo accounts are provisioned separately.
 
 Troubleshooting:
-- Registration/API returns 404 from Vite: ensure `frontend/.env` exists by copying `frontend/.env.example`, confirm `VITE_API_BASE_URL=/api/v1` and `VITE_DEV_PROXY_TARGET=http://127.0.0.1:8000`, and restart Vite. `.env.example` is not loaded automatically. Start Django separately with `python manage.py runserver 127.0.0.1:8000`.
+- Registration/API returns 404 from Vite: confirm `frontend/.env.development` points `VITE_API_BASE_URL` to `http://127.0.0.1:8000`, and restart Vite. Start Django separately with `python manage.py runserver 127.0.0.1:8000`.
 - CORS errors: add the exact Vite origin to `CORS_ALLOWED_ORIGINS` and restart Django.
 - `DisallowedHost`: add the exact browser hostname to `DJANGO_ALLOWED_HOSTS`.
 - Frontend API errors: verify `VITE_API_BASE_URL` and `VITE_DEV_PROXY_TARGET`, then restart Vite after changing Vite variables.

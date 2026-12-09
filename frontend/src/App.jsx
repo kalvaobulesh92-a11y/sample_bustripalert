@@ -1,6 +1,6 @@
 import { lazy, Suspense, useEffect, useRef, useState } from "react";
 import { Link, Navigate, Route, Routes, useLocation, useNavigate, useParams } from "react-router-dom";
-import { ArrowRight, Bell, BusFront, CalendarDays, Clock3, MapPin, Menu, Search, ShieldCheck, X } from "lucide-react";
+import { ArrowRight, Bell, BusFront, CalendarDays, Clock3, Eye, EyeOff, MapPin, Menu, Search, ShieldCheck, X } from "lucide-react";
 import { QRCodeSVG } from "qrcode.react";
 import api, { apiOrigin, getErrorMessage } from "./services/api.js";
 import {
@@ -175,7 +175,7 @@ function App() {
             <Route path="/customer/search" element={<Protected user={user} requiredRole="customer"><JourneyDashboard user={user} searchOnly /></Protected>} />
             <Route path="/login" element={user ? <Navigate to={dashboardPath(user)} replace /> : <Login onLogin={finishLogin} />} />
             <Route path="/internal/login" element={user ? <Navigate to={dashboardPath(user)} replace /> : <Login panelRole="demo" onLogin={finishLogin} />} />
-            <Route path="/register" element={user ? <Navigate to={dashboardPath(user)} replace /> : import.meta.env.VITE_PUBLIC_REGISTRATION_ENABLED === "true" ? <Register onLogin={finishLogin} /> : <RegistrationClosed />} />
+            <Route path="/register" element={user ? <Navigate to={dashboardPath(user)} replace /> : import.meta.env.VITE_PUBLIC_REGISTRATION_ENABLED === "true" ? <Register /> : <RegistrationClosed />} />
             <Route path="/customer" element={<Protected user={user} requiredRole="customer"><Navigate to="/customer/dashboard" replace /></Protected>} />
             <Route path="/customer/dashboard" element={<Protected user={user} requiredRole="customer"><CustomerDashboard user={user} /></Protected>} />
             <Route path="/dashboard" element={<Navigate to="/customer/dashboard" replace />} />
@@ -1674,6 +1674,7 @@ function Login({ onLogin, panelRole }) {
   const navigate = useNavigate();
   const location = useLocation();
   const role = panelRole || new URLSearchParams(location.search).get("role");
+  const isCustomerLogin = !role || role === "customer";
   const dashboardForPanel = {
     customer: "/customer/dashboard",
     operator: "/operator/dashboard",
@@ -1706,9 +1707,10 @@ function Login({ onLogin, panelRole }) {
     <p className="eyebrow">{panelTitle.toUpperCase()} PANEL</p><h1>{panelTitle} Login</h1><p className="muted">The authenticated backend role determines your destination. This panel is for {dashboardForPanel}.</p>
     <label className="field"><span>Username</span><input required autoComplete="username" value={credentials.username} onChange={(e) => setCredentials({ ...credentials, username: e.target.value })} /></label>
     <label className="field"><span>Password</span><input required type="password" autoComplete="current-password" value={credentials.password} onChange={(e) => setCredentials({ ...credentials, password: e.target.value })} /></label>
+    {location.state?.registrationSuccess && <p role="status" className="alert success">{location.state.registrationSuccess}</p>}
     {error && <p role="alert" className="alert error">{error}</p>}
     <button className="button button-primary full-width" disabled={busy}>{busy ? "Signing in…" : "Log in"}</button>
-    {import.meta.env.VITE_PUBLIC_REGISTRATION_ENABLED === "true" && <p className="data-note">New to BusTripAlert? <Link className="text-button" to="/register">Create a customer account</Link></p>}
+    {isCustomerLogin && import.meta.env.VITE_PUBLIC_REGISTRATION_ENABLED === "true" && <p className="data-note">Don't have an account? <Link className="text-button" to="/register">Create an account</Link></p>}
   </form></section>;
 }
 
@@ -1721,7 +1723,7 @@ function RegistrationClosed() {
   </div></section>;
 }
 
-function Register({ onLogin }) {
+function Register() {
   const [values, setValues] = useState({
     full_name: "",
     username: "",
@@ -1729,10 +1731,10 @@ function Register({ onLogin }) {
     phone_number: "",
     password: "",
     confirm_password: "",
-    preferred_voice_language: "en-IN",
   });
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
+  const [showPasswords, setShowPasswords] = useState(false);
   const navigate = useNavigate();
   async function submit(event) {
     event.preventDefault();
@@ -1759,15 +1761,11 @@ function Register({ onLogin }) {
         first_name,
         last_name: lastName.join(" "),
         phone_number: values.phone_number,
-        preferred_voice_language: values.preferred_voice_language,
       });
-      const { data } = await api.post("/auth/token/", { username: values.username, password: values.password });
-      sessionStorage.setItem("accessToken", data.access);
-      sessionStorage.setItem("refreshToken", data.refresh);
-      const profile = await api.get("/auth/me/");
-      sessionStorage.setItem("user", JSON.stringify(profile.data));
-      onLogin(profile.data);
-      navigate(dashboardPath(profile.data), { replace: true });
+      navigate("/login?role=customer", {
+        replace: true,
+        state: { registrationSuccess: "Your customer account was created. Log in to continue." },
+      });
     } catch (requestError) { setError(getErrorMessage(requestError)); }
     finally { setBusy(false); }
   }
@@ -1778,18 +1776,12 @@ function Register({ onLogin }) {
       <label className="field"><span>Username</span><input required autoComplete="username" value={values.username} onChange={(e) => setValues({ ...values, username: e.target.value })} /></label>
       <label className="field"><span>Email</span><input required type="email" autoComplete="email" value={values.email} onChange={(e) => setValues({ ...values, email: e.target.value })} /></label>
       <label className="field"><span>Phone number with country code</span><input required type="tel" autoComplete="tel" placeholder="+14155552671" pattern="\+[1-9][0-9]{7,14}" value={values.phone_number} onChange={(e) => setValues({ ...values, phone_number: e.target.value })} /></label>
-      <label className="field"><span>Password</span><input required minLength="8" type="password" autoComplete="new-password" value={values.password} onChange={(e) => setValues({ ...values, password: e.target.value })} /></label>
-      <label className="field"><span>Confirm password</span><input required minLength="8" type="password" autoComplete="new-password" value={values.confirm_password} onChange={(e) => setValues({ ...values, confirm_password: e.target.value })} /></label>
-      <label className="field"><span>Preferred voice language</span><select value={values.preferred_voice_language} onChange={(e) => setValues({ ...values, preferred_voice_language: e.target.value })}>
-        <option value="en-IN">English</option>
-        <option value="te-IN">Telugu</option>
-        <option value="hi-IN">Hindi</option>
-        <option value="ur-IN">Urdu</option>
-      </select></label>
+      <label className="field"><span>Password</span><div className="password-input-wrap"><input required minLength="8" type={showPasswords ? "text" : "password"} autoComplete="new-password" value={values.password} onChange={(e) => setValues({ ...values, password: e.target.value })} /><button className="password-toggle" type="button" aria-label={showPasswords ? "Hide passwords" : "Show passwords"} aria-pressed={showPasswords} onClick={() => setShowPasswords((show) => !show)}>{showPasswords ? <EyeOff size={17} /> : <Eye size={17} />}</button></div></label>
+      <label className="field"><span>Confirm password</span><input required minLength="8" type={showPasswords ? "text" : "password"} autoComplete="new-password" value={values.confirm_password} onChange={(e) => setValues({ ...values, confirm_password: e.target.value })} /></label>
     </div>
     {error && <p role="alert" className="alert error">{error}</p>}
     <button className="button button-primary full-width" disabled={busy}>{busy ? "Creating account…" : "Create account"}</button>
-    <p className="data-note">Already registered? <Link className="text-button" to="/login">Log in</Link></p>
+    <p className="data-note">Already have an account? <Link className="text-button" to="/login?role=customer">Log in</Link></p>
   </form></section>;
 }
 

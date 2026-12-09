@@ -67,6 +67,7 @@ describe("BusTripAlert routes", () => {
     vi.mocked(api.get).mockResolvedValue({ data: { id: 4, username: "bus_demo", role: "demo" } });
     render(<MemoryRouter initialEntries={["/internal/login"]}><App /></MemoryRouter>);
     expect(screen.getByRole("heading", { name: "Internal Demo Login" })).toBeInTheDocument();
+    expect(screen.queryByRole("link", { name: "Create an account" })).not.toBeInTheDocument();
     fireEvent.change(screen.getByLabelText("Username"), { target: { value: "bus_demo" } });
     fireEvent.change(screen.getByLabelText("Password"), { target: { value: "SafePass!234" } });
     fireEvent.click(screen.getByRole("button", { name: "Log in" }));
@@ -238,10 +239,7 @@ describe("BusTripAlert routes", () => {
 
   it("submits registration to the mounted authentication API route", async () => {
     vi.stubEnv("VITE_PUBLIC_REGISTRATION_ENABLED", "true");
-    vi.mocked(api.post)
-      .mockResolvedValueOnce({ data: {} })
-      .mockResolvedValueOnce({ data: { access: "access", refresh: "refresh" } });
-    vi.mocked(api.get).mockResolvedValue({ data: { id: 3, username: "new-rider", role: "customer" } });
+    vi.mocked(api.post).mockResolvedValueOnce({ data: {} });
     render(<MemoryRouter initialEntries={["/register"]}><App /></MemoryRouter>);
     fireEvent.change(screen.getByLabelText("Full name"), { target: { value: "New Rider" } });
     fireEvent.change(screen.getByLabelText("Username"), { target: { value: "new-rider" } });
@@ -250,15 +248,23 @@ describe("BusTripAlert routes", () => {
     fireEvent.change(screen.getByLabelText("Password"), { target: { value: "SafePass!234" } });
     fireEvent.change(screen.getByLabelText("Confirm password"), { target: { value: "SafePass!234" } });
     fireEvent.click(screen.getByRole("button", { name: "Create account" }));
-    await screen.findByRole("heading", { name: "Welcome" });
-    expect(api.post).toHaveBeenNthCalledWith(1, "/auth/register/", expect.objectContaining({
+    expect(await screen.findByRole("heading", { name: "Customer Login" })).toBeInTheDocument();
+    expect(screen.getByRole("status")).toHaveTextContent("Your customer account was created.");
+    expect(api.post).toHaveBeenCalledOnce();
+    expect(api.post).toHaveBeenCalledWith("/auth/register/", expect.objectContaining({
       username: "new-rider",
       email: "rider@example.com",
       first_name: "New",
       last_name: "Rider",
       phone_number: "+14155552671",
-      preferred_voice_language: "en-IN",
     }));
+  });
+
+  it("shows customer registration from Customer Login and navigates to the form", () => {
+    vi.stubEnv("VITE_PUBLIC_REGISTRATION_ENABLED", "true");
+    render(<MemoryRouter initialEntries={["/login?role=customer"]}><App /></MemoryRouter>);
+    fireEvent.click(screen.getByRole("link", { name: "Create an account" }));
+    expect(screen.getByRole("heading", { name: "Create account" })).toBeInTheDocument();
   });
 
   it("rejects mismatched registration passwords without calling the API", () => {
@@ -270,6 +276,9 @@ describe("BusTripAlert routes", () => {
     fireEvent.change(screen.getByLabelText("Phone number with country code"), { target: { value: "+14155552671" } });
     fireEvent.change(screen.getByLabelText("Password"), { target: { value: "SafePass!234" } });
     fireEvent.change(screen.getByLabelText("Confirm password"), { target: { value: "Different!234" } });
+    fireEvent.click(screen.getByRole("button", { name: "Show passwords" }));
+    expect(screen.getByLabelText("Password")).toHaveAttribute("type", "text");
+    expect(screen.getByLabelText("Confirm password")).toHaveAttribute("type", "text");
     fireEvent.click(screen.getByRole("button", { name: "Create account" }));
     expect(screen.getByRole("alert")).toHaveTextContent("Passwords do not match.");
     expect(api.post).not.toHaveBeenCalled();

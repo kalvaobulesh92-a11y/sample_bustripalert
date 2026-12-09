@@ -372,7 +372,7 @@ AUTH_USER_MODEL = "accounts.User"
 PUBLIC_REGISTRATION_ENABLED = parse_bool(
     os.getenv("PUBLIC_REGISTRATION_ENABLED"),
     name="PUBLIC_REGISTRATION_ENABLED",
-    default=False,
+    default=ENVIRONMENT == "development",
 )
 
 

@@ -19,7 +19,8 @@ from .models import User
 
 
 class AuthenticationTests(TestCase):
-    def test_public_registration_is_disabled_by_default(self):
+    @override_settings(PUBLIC_REGISTRATION_ENABLED=False)
+    def test_public_registration_is_denied_when_disabled(self):
         response = APIClient().post("/api/v1/auth/register/", {
             "username": "rider", "email": "rider@example.com", "password": "SafePass!234",
             "first_name": "Rider", "phone_number": "+14155552671",
@@ -37,7 +38,15 @@ class AuthenticationTests(TestCase):
         self.assertEqual(response.status_code, 201)
         user = User.objects.get(username="rider")
         self.assertEqual(user.role, User.Role.CUSTOMER)
+        self.assertTrue(user.is_active)
+        self.assertFalse(user.is_staff)
+        self.assertFalse(user.is_superuser)
         self.assertTrue(user.check_password("SafePass!234"))
+        login = APIClient().post("/api/v1/auth/token/", {
+            "username": "rider",
+            "password": "SafePass!234",
+        })
+        self.assertEqual(login.status_code, 200)
 
     @override_settings(PUBLIC_REGISTRATION_ENABLED=True)
     def test_role_cannot_be_set_during_public_registration(self):

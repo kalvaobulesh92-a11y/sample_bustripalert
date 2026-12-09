@@ -28,7 +28,7 @@ services:
       - key: BUS_TRIP_DEMO_CUSTOMER_USERNAME
         sync: false
       - key: PUBLIC_REGISTRATION_ENABLED
-        value: "false"
+        value: "true"
 databases:
   - name: bustripalert-db
     databaseName: bustripalert

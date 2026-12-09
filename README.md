@@ -48,7 +48,7 @@ It creates only missing designated accounts and does not reset existing password
 
 For each new account, set a unique email using `BUS_CUSTOMER_EMAIL`, `BUS_OPERATOR_EMAIL`, `BUS_ADMIN_EMAIL`, and `BUS_DEMO_EMAIL`, or enter it when prompted. The command securely prompts twice for each new password (input is not echoed), validates it using Django's password validators, and stores only Django's password hash. Existing designated accounts are checked for the expected role, active/staff flags, and required fields; mismatches stop setup for manual review. The admin account is staff but is never made a superuser automatically.
 
-Public registration is disabled by default (`PUBLIC_REGISTRATION_ENABLED=false` in the backend and `VITE_PUBLIC_REGISTRATION_ENABLED=false` in the frontend). This keeps the initial public setup restricted to the designated accounts. If customer registration is intentionally re-enabled later, set both flags to `true`; the backend still assigns the customer role and rejects role selection. Do not enable public operator or admin registration.
+Public customer registration is enabled locally and for the deployed Vercel/Render environment. `PUBLIC_REGISTRATION_ENABLED` controls the existing backend endpoint, and `VITE_PUBLIC_REGISTRATION_ENABLED` controls the customer-facing links and route. Public registration accepts customer profile fields only and always assigns the customer role; operator, admin, and demo accounts remain provisioned separately.
 
 The first release is intentionally not seeded with fictional journeys. Journey search will be empty until authorized users enter verified data. The admin panel provides role-gated read-only operational counts; record review and management remain in staff-authorized Django Admin.
 

@@ -15,6 +15,7 @@ Configure these variables on the Django service:
 - `CORS_ALLOWED_ORIGINS=https://sample-bustripalert.vercel.app`
 - `CSRF_TRUSTED_ORIGINS=https://sample-bustripalert.vercel.app`
 - `BUS_TRIP_DEMO_CUSTOMER_USERNAME=<existing active customer username>`
+- `PUBLIC_REGISTRATION_ENABLED=true`
 
 `render.yaml` declares the non-secret hostname and origin values. Render also supplies `RENDER_EXTERNAL_HOSTNAME` automatically. Use Render's generated database URL or managed database binding. Do not configure SQLite in production.
 
@@ -25,6 +26,7 @@ Set this variable for Production, Preview and Development deployments as appropr
 `VITE_API_BASE_URL=https://sample-bustripalert-1.onrender.com`
 
 The same value is in `frontend/.env.production`. Vite reads environment variables at build time, so changing the Vercel value requires a new deployment.
+Also set `VITE_PUBLIC_REGISTRATION_ENABLED=true` in Vercel so customer registration links and the `/register` route are included in the frontend build.
 
 ## Local frontend and backend
 

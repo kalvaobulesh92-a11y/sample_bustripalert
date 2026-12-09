@@ -313,6 +313,11 @@ h3 { font-size: 16px; }
 .public-footer > small { grid-column: 1 / -1; }
 .auth-card-wide { width: min(100%, 620px); }
 .auth-field-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 14px; }
+.password-input-wrap { display: flex; align-items: center; gap: 8px; padding: 0 10px; border: 1px solid var(--border); border-radius: 8px; background: #fff; }
+.password-input-wrap:focus-within { border-color: var(--red); }
+.password-input-wrap input { min-width: 0; width: 100%; border: 0; padding: 0; outline: 0; }
+.password-toggle { display: inline-flex; flex-shrink: 0; align-items: center; justify-content: center; padding: 6px; border: 0; border-radius: 6px; background: transparent; color: var(--gunmetal); cursor: pointer; }
+.password-toggle:hover { background: var(--paper); }
 .ticket-qr { display: grid; justify-items: start; gap: 10px; margin: 22px 0; }
 .ticket-qr > div { padding: 14px; border: 1px solid var(--border); border-radius: 12px; background: #fff; }
 .ticket-qr p { max-width: 430px; margin: 0; color: var(--grey); font-size: 11px; line-height: 1.6; }
