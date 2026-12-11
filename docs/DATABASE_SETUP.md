@@ -1,5 +1,0 @@
-# Database setup and recovery
-
-Local development uses SQLite at `backend/db.sqlite3`. PostgreSQL can be selected with `DATABASE_URL`; TiDB Cloud can be selected with `TIDB_HOST`, `TIDB_PORT`, `TIDB_USER`, `TIDB_PASSWORD`, `TIDB_DATABASE`, and an absolute `CA_PATH`. Do not set both database configurations. TiDB uses Django's MySQL backend with CA-verified TLS; configuration fails closed if the CA path is blank or does not identify a file. Never put database credentials in frontend `VITE_*` variables.
-
-Changing database settings does not migrate, copy, or replace existing databases. Before using a new target, run `python manage.py check` and verify the connection against that target. Apply schema updates with `python manage.py migrate` only after reviewing the migration plan and confirming the target database. Back up existing data using the provider's encrypted backup/export facility and test restore into a separate database. Never commit database dumps or credentials. Render free services may not provide durable database storage; use an appropriately persistent database plan for real passenger data.
