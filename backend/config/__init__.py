@@ -1,0 +1,1 @@
+"""BusTripAlert Django project package."""
