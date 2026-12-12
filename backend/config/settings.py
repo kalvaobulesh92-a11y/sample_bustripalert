@@ -9,6 +9,8 @@ import os
 from datetime import timedelta
 from pathlib import Path
 
+from django.core.exceptions import ImproperlyConfigured
+
 import dj_database_url
 from dotenv import load_dotenv
 
@@ -61,34 +63,60 @@ def env_list(name: str, default=None) -> list:
 # Security Settings
 # --------------------------------------------------
 
+RENDER_EXTERNAL_HOSTNAME = os.getenv(
+    "RENDER_EXTERNAL_HOSTNAME", ""
+).strip()
+
+IS_PRODUCTION = (
+    env_bool("IS_PRODUCTION", False)
+    or env_bool("RENDER", False)
+    or bool(RENDER_EXTERNAL_HOSTNAME)
+    or os.getenv("DJANGO_ENV", "").strip().lower() == "production"
+)
+
 SECRET_KEY = (
     os.getenv("DJANGO_SECRET_KEY")
     or os.getenv("SECRET_KEY")
-    or "dev-only-insecure-secret-key-change-in-production"
+    or (
+        None
+        if IS_PRODUCTION
+        else "dev-only-insecure-secret-key-change-in-production"
+    )
 )
+
+if not SECRET_KEY:
+    raise ImproperlyConfigured(
+        "DJANGO_SECRET_KEY (or SECRET_KEY) must be configured in production."
+    )
 
 DEBUG = env_bool(
     "DJANGO_DEBUG",
-    env_bool("DEBUG", True)
+    env_bool("DEBUG", not IS_PRODUCTION)
 )
+
+if IS_PRODUCTION and DEBUG:
+    raise ImproperlyConfigured(
+        "DEBUG must be False in production. Set DJANGO_DEBUG=False."
+    )
 
 ALLOWED_HOSTS = env_list(
     "DJANGO_ALLOWED_HOSTS",
     env_list(
         "ALLOWED_HOSTS",
-        ["localhost", "127.0.0.1", "testserver"]
+        [] if IS_PRODUCTION else ["localhost", "127.0.0.1", "testserver"]
     )
 )
-
-RENDER_EXTERNAL_HOSTNAME = os.getenv(
-    "RENDER_EXTERNAL_HOSTNAME", ""
-).strip()
 
 if (
     RENDER_EXTERNAL_HOSTNAME
     and RENDER_EXTERNAL_HOSTNAME not in ALLOWED_HOSTS
 ):
     ALLOWED_HOSTS.append(RENDER_EXTERNAL_HOSTNAME)
+
+if IS_PRODUCTION and not ALLOWED_HOSTS:
+    raise ImproperlyConfigured(
+        "Configure DJANGO_ALLOWED_HOSTS or the Render external hostname in production."
+    )
 
 
 # --------------------------------------------------
@@ -494,6 +522,20 @@ if not DEBUG:
     CSRF_COOKIE_SECURE = True
 
     SECURE_CONTENT_TYPE_NOSNIFF = True
+
+    SECURE_SSL_REDIRECT = True
+
+    SECURE_HSTS_SECONDS = int(
+        os.getenv("SECURE_HSTS_SECONDS", "31536000")
+    )
+
+    SECURE_HSTS_INCLUDE_SUBDOMAINS = env_bool(
+        "SECURE_HSTS_INCLUDE_SUBDOMAINS", True
+    )
+
+    SECURE_HSTS_PRELOAD = env_bool(
+        "SECURE_HSTS_PRELOAD", False
+    )
 
     X_FRAME_OPTIONS = "DENY"
 
